@@ -100,60 +100,116 @@ export default function DynamicIntakeForm() {
         <LegalDisclosure variant="banner" className="mb-8" />
 
         <div className="mb-8">
-          <label className="block text-sm font-medium mb-2">Select Your Service</label>
-          <div className="space-y-2">
-            {serviceTypeOptions.map((opt) => (
-              <label key={opt.value} className="flex items-start justify-between gap-3 border rounded-md px-3 py-3 cursor-pointer">
-                <span className="flex items-start gap-3">
-                  <input type="radio" name="serviceType" value={opt.value} checked={serviceType === opt.value} onChange={(e) => setServiceType(e.target.value)} className="mt-1" />
-                  <span>
-                    <span className="block font-medium">{opt.label}</span>
-                    <span className="block text-sm text-gray-500">{opt.description}</span>
-                  </span>
-                </span>
-                <span className="text-sm font-semibold text-gray-700 whitespace-nowrap">${opt.fee}</span>
-              </label>
-            ))}
-          </div>
-        </div>
+  <label className="block text-sm font-medium mb-2">
+    Select Your State
+  </label>
 
-        <div className="mb-8">
-          <label className="block text-sm font-medium mb-2">Select Your State</label>
-          <p className="text-xs text-gray-500 mb-2">We currently serve California only (all 58 counties).</p>
-          <select value={selectedState} onChange={(e) => setSelectedState(e.target.value)} className="w-full border rounded-md px-3 py-2">
-            <option value="">Choose a state...</option>
-            {Object.keys(stateConfig).map((st) => <option key={st} value={st}>{st}</option>)}
-          </select>
-          {config && (
-            <div className="mt-4 p-4 bg-indigo-50 rounded-md space-y-1">
-              <p className="font-semibold text-indigo-700">Estimated Court Filing Fee: ${config.fee}</p>
-              <p className="text-sm text-gray-700">Waiver Available: {config.waiverAvailable ? "Yes" : "No"}</p>
-              {selectedService && (
-                <>
-                  <p className="text-sm text-gray-700">Service Fee ({selectedService.label}): ${serviceFee}</p>
-                  <p className="font-semibold text-indigo-700 border-t border-indigo-200 pt-1 mt-1">Service Fee Due Now: ${totalDue}</p>
-                </>
-              )}
-            </div>
-          )}
-        </div>
+  <p className="text-xs text-gray-500 mb-2">
+    We currently serve California only (all 58 counties).
+  </p>
 
-        <div className="space-y-4 mb-10">
-          <h2 className="text-xl font-bold text-gray-800">Personal Information</h2>
-          <input type="text" placeholder="Full Legal Name" value={fullName} onChange={(e) => setFullName(e.target.value)} className="w-full border rounded-md px-3 py-2" />
-          <div>
-            <label htmlFor="dob" className="block text-sm font-medium text-gray-700 mb-1">Date of Birth</label>
-            <input id="dob" type="date" value={dob} onChange={(e) => setDob(e.target.value)} className="w-full border rounded-md px-3 py-2" />
-          </div>
-          <input type="email" placeholder="Email Address" value={email} onChange={(e) => setEmail(e.target.value)} className="w-full border rounded-md px-3 py-2" />
-          <input type="tel" placeholder="Phone Number" value={phone} onChange={(e) => setPhone(e.target.value)} className="w-full border rounded-md px-3 py-2" />
-          <select value={contactMethod} onChange={(e) => setContactMethod(e.target.value)} className="w-full border rounded-md px-3 py-2">
-            <option value="">Preferred Contact Method</option>
-            <option value="Phone">Phone</option>
-            <option value="Email">Email</option>
-            <option value="Text">Text</option>
-          </select>
-        </div>
+  <select
+    value={selectedState}
+    onChange={(e) => setSelectedState(e.target.value)}
+    className="w-full border rounded-md px-3 py-2"
+  >
+    <option value="">Choose a state...</option>
+    {Object.keys(stateConfig).map((st) => (
+      <option key={st} value={st}>
+        {st}
+      </option>
+    ))}
+  </select>
+
+  {config && (
+    <div className="mt-4 p-4 bg-indigo-50 rounded-md space-y-1">
+      <p className="font-semibold text-indigo-700">
+        Estimated Court Filing Fee: ${config.fee}
+      </p>
+
+      <p className="text-sm text-gray-700">
+        Waiver Available: {config.waiverAvailable ? "Yes" : "No"}
+      </p>
+
+      {selectedService && (
+        <>
+          <p className="text-sm text-gray-700">
+            Service Fee ({selectedService.label}): ${serviceFee}
+          </p>
+          <p className="font-semibold text-indigo-700 border-t border-indigo-200 pt-1 mt-1">
+            Service Fee Due Now: ${totalDue}
+          </p>
+        </>
+      )}
+    </div>
+  )}
+</div>
+
+<div className="space-y-4 mb-10">
+  <h2 className="text-xl font-bold text-gray-800">
+    Personal Information
+  </h2>
+
+  <input
+    type="text"
+    placeholder="Full Legal Name"
+    value={fullName}
+    onChange={(e) => setFullName(e.target.value)}
+    className="w-full border rounded-md px-3 py-2"
+  />
+
+  <div>
+    <label
+      htmlFor="dob"
+      className="block text-sm font-medium text-gray-700 mb-1"
+    >
+      <span>Date of Birth (DOB)</span>
+      <span
+        id="dob-format"
+        className="block text-xs font-normal text-gray-500"
+      >
+        Format: MM/DD/YYYY
+      </span>
+    </label>
+
+    <input
+      id="dob"
+      name="dob"
+      type="date"
+      value={dob}
+      onChange={(e) => setDob(e.target.value)}
+      aria-describedby="dob-format"
+      className="w-full border rounded-md px-3 py-2"
+    />
+  </div>
+
+  <input
+    type="email"
+    placeholder="Email Address"
+    value={email}
+    onChange={(e) => setEmail(e.target.value)}
+    className="w-full border rounded-md px-3 py-2"
+  />
+
+  <input
+    type="tel"
+    placeholder="Phone Number"
+    value={phone}
+    onChange={(e) => setPhone(e.target.value)}
+    className="w-full border rounded-md px-3 py-2"
+  />
+
+  <select
+    value={contactMethod}
+    onChange={(e) => setContactMethod(e.target.value)}
+    className="w-full border rounded-md px-3 py-2"
+  >
+    <option value="">Preferred Contact Method</option>
+    <option value="Phone">Phone</option>
+    <option value="Email">Email</option>
+    <option value="Text">Text</option>
+  </select>
+</div>
 
         {config && (
           <div className="space-y-4 mb-10">
