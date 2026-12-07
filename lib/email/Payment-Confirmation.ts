@@ -291,7 +291,8 @@ export function paymentConfirmationEmail(
     </td>
   </tr>
 </table>
-         </body>
+         
+<p style="margin:16px 0;color:#666;font-size:13px;text-align:center;">If you do not see this confirmation in your inbox, please check your Junk or Spam folder and add this sender to your contacts.</p></body>
 </html>
   `;
 }   
