@@ -1,7 +1,11 @@
 import type { Metadata } from "next";
 
-export const metadata: Metadata = { title: "Privacy Policy | My-Clean-Slate" };
+export const metadata: Metadata = {
+  title: "Privacy Policy",
+  alternates: { canonical: "/privacy" },
+};
 
+// TODO(David): Add a mailing address and a direct privacy-request email. Do not invent either.
 export default function PrivacyPage() {
   return (
     <main className="py-10 px-4">

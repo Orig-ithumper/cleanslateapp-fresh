@@ -1,132 +1,103 @@
 import { NextRequest, NextResponse } from "next/server";
 import { Client } from "@notionhq/client";
-import Stripe from "stripe";
 import { put } from "@vercel/blob";
+import Stripe from "stripe";
+import { CALIFORNIA, serviceByType } from "../../../lib/catalog";
+import {
+  decodeSignaturePng,
+  validateIntake,
+  type ValidIntake,
+} from "../../../lib/intake-validation";
+import { browserCorsHeaders, isAllowedBrowserOrigin } from "../../../lib/origin";
+import { clientAddress, createRateLimiter } from "../../../lib/rate-limit";
+import { siteOrigin } from "../../../lib/site";
 
-const notion = new Client({ auth: process.env.NOTION_API_KEY });
-const stripe = new Stripe(process.env.STRIPE_SECRET_KEY!);
+export const runtime = "nodejs";
+export const dynamic = "force-dynamic";
 
-type IntakePayload = {
-  serviceType: string;
-  serviceFee: string;
-  state: string;
-  fee: string;
-  waiver: string;
-  fullName: string;
-  dob: string;
-  email: string;
-  phone: string;
-  caseNumber: string;
-  county: string;
-  year: string;
-  charge: string;
-  disposition: string;
-  signature: string;
-  flags: Record<string, boolean>;
+const checkoutLimiter = createRateLimiter(8, 10 * 60 * 1000);
+
+type CheckoutBody = Record<string, unknown>;
+
+type CheckoutResult = {
+  status: number;
+  body: CheckoutBody;
 };
 
-function isIntakePayload(value: unknown): value is IntakePayload {
-  if (!value || typeof value !== "object") return false;
-  const v = value as Record<string, unknown>;
-  return (
-    typeof v.serviceType === "string" &&
-    typeof v.serviceFee === "string" &&
-    typeof v.state === "string" &&
-    typeof v.fee === "string" &&
-    typeof v.fullName === "string" &&
-    typeof v.email === "string" &&
-    typeof v.signature === "string" &&
-    typeof v.flags === "object" &&
-    v.flags !== null
-  );
+const successCache = new Map<string, CheckoutResult & { expires: number }>();
+const inflight = new Map<string, Promise<CheckoutResult>>();
+
+function json(req: NextRequest, body: CheckoutBody, status: number) {
+  return NextResponse.json(body, {
+    status,
+    headers: {
+      "Cache-Control": "no-store",
+      ...browserCorsHeaders(req),
+    },
+  });
 }
 
-/**
- * Best-effort fetch with a timeout. Never throws - callers decide what "best
- * effort" means for their step (log and continue).
- */
+function getNotion(): Client {
+  const auth = process.env.NOTION_API_KEY;
+  if (!auth) throw new Error("NOTION_API_KEY is not configured");
+  return new Client({ auth });
+}
+
+function getStripe(): Stripe {
+  const key = process.env.STRIPE_SECRET_KEY;
+  if (!key) throw new Error("STRIPE_SECRET_KEY is not configured");
+  return new Stripe(key);
+}
+
+function serviceToken(): string | null {
+  const primary = process.env.INTAKE_SERVICE_TOKEN?.trim();
+  const legacy = process.env.CASE_MASTER_API_TOKEN?.trim();
+  if (primary && legacy && primary !== legacy) {
+    console.warn(
+      "[checkout] INTAKE_SERVICE_TOKEN and CASE_MASTER_API_TOKEN differ; using INTAKE_SERVICE_TOKEN"
+    );
+  }
+  return primary || legacy || null;
+}
+
 async function fetchWithTimeout(
   url: string,
   init: RequestInit,
-  timeoutMs = 5000
+  timeoutMs = 4000
 ): Promise<Response> {
   const controller = new AbortController();
   const timer = setTimeout(() => controller.abort(), timeoutMs);
   try {
-    return await fetch(url, { ...init, signal: controller.signal });
+    return await fetch(url, { ...init, signal: controller.signal, redirect: "manual" });
   } finally {
     clearTimeout(timer);
   }
 }
 
-async function storeSignature(
-  signature: string,
-  recordId: string
-): Promise<string> {
-  const prefix = "data:image/png;base64,";
-
-  if (!signature.startsWith(prefix)) {
-    throw new Error("Invalid signature image format");
-  }
-
-  const imageBuffer = Buffer.from(
-    signature.slice(prefix.length),
-    "base64"
-  );
-
-  if (imageBuffer.length === 0 || imageBuffer.length > 1_000_000) {
-    throw new Error("Invalid signature image size");
-  }
-
-  const blob = await put(
-    `signatures/${recordId}.png`,
-    imageBuffer,
-    {
-      access: "private",
-      contentType: "image/png",
-      addRandomSuffix: true,
-    }
-  );
-
-  return blob.pathname;
-}
 /**
- * Server-to-server sync into the filing engine backend (case-master-api on
- * Railway), authenticated via INTAKE_SERVICE_TOKEN per the platform's security
- * architecture (JWT for users, INTAKE_SERVICE_TOKEN for trusted backend callers).
- *
- * This is intentionally non-fatal to checkout: if CASE_MASTER_API_URL /
- * INTAKE_SERVICE_TOKEN aren't configured, or the backend call fails, the client's
- * payment flow still completes - the Notion record and Stripe session are
- * the source of truth for the transaction. Any sync failure here is logged
- * so it's visible in Vercel logs, never surfaced to the client.
- *
- * NOTE: filing creation will return 422 "county not configured" for any
- * county that hasn't had real court routing data entered via
- * POST /filing/counties on the backend yet. That's expected and logged,
- * not an error in this code - it starts succeeding automatically once each
- * county is configured with real data.
+ * Best-effort sync. County routing often returns 422 until real court data
+ * is entered on the backend, and that must not block a paid intake.
+ * Failures are logged without response bodies, which can echo client PII.
  */
 async function syncToFilingEngine(params: {
   recordId: string;
-  payload: IntakePayload;
-  courtFeeAmount: number;
+  intake: ValidIntake;
   signaturePath: string;
 }): Promise<void> {
-  const baseUrl = process.env.CASE_MASTER_API_URL;
-  const serviceToken = process.env.INTAKE_SERVICE_TOKEN;
-  if (!baseUrl || !serviceToken) {
+  const baseUrl = process.env.CASE_MASTER_API_URL?.replace(/\/+$/, "");
+  const token = serviceToken();
+  if (!baseUrl || !token) {
     console.warn(
-      "[checkout] CASE_MASTER_API_URL / INTAKE_SERVICE_TOKEN not configured - skipping filing engine sync"
+      "[checkout] CASE_MASTER_API_URL or service token is not configured; skipped filing sync"
     );
     return;
   }
 
-  const { recordId, payload, courtFeeAmount, signaturePath } = params;
   const headers = {
     "Content-Type": "application/json",
-    "X-Service-Token": serviceToken,
+    "X-Service-Token": token,
   };
+  const { intake, recordId, signaturePath } = params;
 
   let intakeId: number | null = null;
   try {
@@ -134,38 +105,42 @@ async function syncToFilingEngine(params: {
       method: "POST",
       headers,
       body: JSON.stringify({
-        name: payload.fullName,
-        email: payload.email,
-        phone: payload.phone,
+        name: intake.fullName,
+        email: intake.email,
+        phone: intake.phone,
         answers: {
           notionRecordId: recordId,
-          serviceType: payload.serviceType,
-          state: payload.state,
-          county: payload.county,
-          caseNumber: payload.caseNumber,
-          year: payload.year,
-          charge: payload.charge,
-          disposition: payload.disposition,
-          dob: payload.dob,
-          waiver: payload.waiver,
-          flags: payload.flags,
+          serviceType: intake.serviceType,
+          state: intake.state,
+          county: intake.county,
+          caseNumber: intake.caseNumber,
+          year: intake.year,
+          charge: intake.charge,
+          disposition: intake.disposition,
+          dob: intake.dob,
+          contactMethod: intake.contactMethod,
+          flags: intake.flags,
           signaturePath,
+          submissionId: intake.submissionId,
         },
       }),
     });
-
-    if (!res.ok) {
-      console.error(
-        `[checkout] Filing engine /intake/ sync failed (${res.status}):`,
-        await res.text().catch(() => "")
-      );
+    if (res.status >= 300 && res.status < 400) {
+      console.error("[checkout] Refused redirect from filing engine /intake/");
       return;
     }
-
-    const intake = (await res.json()) as { id: number };
-    intakeId = intake.id;
+    if (!res.ok) {
+      console.error(`[checkout] Filing engine /intake/ failed (${res.status})`);
+      return;
+    }
+    const created = (await res.json()) as { id?: number };
+    if (typeof created.id !== "number") {
+      console.error("[checkout] Filing engine /intake/ response had no id");
+      return;
+    }
+    intakeId = created.id;
   } catch (err) {
-    console.error("[checkout] Filing engine /intake/ sync error:", err);
+    console.error("[checkout] Filing engine /intake/ error:", err);
     return;
   }
 
@@ -175,148 +150,228 @@ async function syncToFilingEngine(params: {
       headers,
       body: JSON.stringify({
         intake_id: intakeId,
-        case_type: payload.serviceType,
-        county: payload.county,
-        court_filing_fee: courtFeeAmount,
-        fee_waiver_requested: payload.waiver === "true",
+        case_type: intake.serviceType,
+        county: intake.county,
+        court_filing_fee: CALIFORNIA.estimatedCourtFilingFee,
+        // The form records that a waiver may be available. It does not ask
+        // the client to request one, so this stays false.
+        fee_waiver_requested: false,
       }),
     });
-
     if (!res.ok) {
-      // Expected until each county is configured with real court data via
-      // POST /filing/counties - not an error worth alarming on.
       console.warn(
-        `[checkout] Filing engine /filing/ creation not completed (${res.status}):`,
-        await res.text().catch(() => "")
+        `[checkout] Filing engine /filing/ was not created (${res.status})`
       );
     }
   } catch (err) {
-    console.error("[checkout] Filing engine /filing/ sync error:", err);
+    console.error("[checkout] Filing engine /filing/ error:", err);
   }
 }
 
-export async function POST(req: NextRequest) {
-  let body: unknown;
-  try {
-    body = await req.json();
-  } catch {
-    return NextResponse.json({ error: "Invalid JSON body" }, { status: 400 });
+async function createCheckout(intake: ValidIntake): Promise<CheckoutResult> {
+  const service = serviceByType(intake.serviceType);
+  if (!service || service.fee <= 0) {
+    return {
+      status: 422,
+      body: { error: "That service is not available for payment." },
+    };
   }
 
-  if (!isIntakePayload(body)) {
-    return NextResponse.json(
-      { error: "Missing or malformed intake fields" },
-      { status: 422 }
-    );
+  if (
+    !process.env.NOTION_API_KEY ||
+    !process.env.NOTION_DATA_SOURCE_ID ||
+    !process.env.STRIPE_SECRET_KEY ||
+    !process.env.BLOB_READ_WRITE_TOKEN
+  ) {
+    console.error("[checkout] Missing Notion, Stripe, or Blob configuration");
+    return {
+      status: 503,
+      body: { error: "Checkout is temporarily unavailable. Please try again later." },
+    };
   }
 
-  const payload = body;
-
-  if (!payload.fullName.trim() || !payload.email.trim() || !payload.state || !payload.serviceType) {
-    return NextResponse.json(
-      { error: "Service type, full name, email, and state are required" },
-      { status: 422 }
-    );
+  const signature = decodeSignaturePng(intake.signature);
+  if (!signature.ok) {
+    return { status: 422, body: { error: signature.message } };
   }
 
-const listedCourtFeeAmount = Number(payload.fee) || 0;
-const serviceFeeAmount = Number(payload.serviceFee) || 0;
-
-// Court filing fees are recorded separately and are not collected at checkout.
-// Checkout collects only the My-Clean-Slate service fee.
-const totalAmount = serviceFeeAmount;
-  const activeFlags = Object.entries(payload.flags)
-    .filter(([, v]) => v)
-    .map(([k]) => k)
+  const activeFlags = Object.entries(intake.flags)
+    .filter(([, value]) => value)
+    .map(([key]) => key)
     .join(", ");
 
   let recordId: string;
   try {
-    const page = await notion.pages.create({
-  parent: {data_source_id: process.env.NOTION_DATA_SOURCE_ID!,},
-  properties: {
-  Name: {title: [{ text: { content: payload.fullName } }] },
-        Email: { email: payload.email || null },
-        Phone: { phone_number: payload.phone || null },
-        State: { select: { name: payload.state } },
-        DOB: payload.dob ? { date: { start: payload.dob } } : { date: null },
-        "Case Number": { rich_text: [{ text: { content: payload.caseNumber } }] },
-        County: { rich_text: [{ text: { content: payload.county } }] },
-        Year: { rich_text: [{ text: { content: payload.year } }] },
-        Charge: { rich_text: [{ text: { content: payload.charge } }] },
-        Disposition: { rich_text: [{ text: { content: payload.disposition } }] },
-        "Service Type": { select: { name: payload.serviceType } },
-        "Service Fee": { number: serviceFeeAmount },
-        "Filing Fee": { number: listedCourtFeeAmount },
-        "Waiver Available": { checkbox: payload.waiver === "true" },
-        Flags: { rich_text: [{ text: { content: activeFlags || "None" } }] },
-        "Payment Status": {
-          select: { name: "Pending" },
+    const page = await getNotion().pages.create({
+      parent: { data_source_id: process.env.NOTION_DATA_SOURCE_ID! },
+      properties: {
+        Name: { title: [{ text: { content: intake.fullName } }] },
+        Email: { email: intake.email },
+        Phone: { phone_number: intake.phone },
+        State: { select: { name: intake.state } },
+        DOB: { date: { start: intake.dob } },
+        "Case Number": { rich_text: [{ text: { content: intake.caseNumber } }] },
+        County: { rich_text: [{ text: { content: intake.county } }] },
+        Year: { rich_text: [{ text: { content: intake.year } }] },
+        Charge: { rich_text: [{ text: { content: intake.charge } }] },
+        Disposition: {
+          rich_text: [{ text: { content: intake.disposition || "Not provided" } }],
         },
+        "Service Type": { select: { name: intake.serviceType } },
+        "Service Fee": { number: service.fee },
+        "Filing Fee": { number: CALIFORNIA.estimatedCourtFilingFee },
+        "Waiver Available": { checkbox: CALIFORNIA.waiverAvailable },
+        Flags: { rich_text: [{ text: { content: activeFlags || "None" } }] },
+        "Payment Status": { select: { name: "Pending" } },
       },
     });
     recordId = page.id;
   } catch (err) {
-    console.error("Notion write failed during checkout submission", err);
-    return NextResponse.json(
-      { error: "We couldn't save your intake record. Please try again shortly." },
-      { status: 502 }
-    );
+    console.error("[checkout] Notion write failed", err);
+    return {
+      status: 502,
+      body: { error: "We couldn't save your intake. Please try again shortly." },
+    };
   }
 
-let signaturePath: string;
+  let signaturePath: string;
   try {
-    signaturePath = await storeSignature(payload.signature, recordId);
+    const blob = await put(`signatures/${recordId}.png`, signature.bytes, {
+      access: "private",
+      contentType: "image/png",
+      addRandomSuffix: true,
+    });
+    signaturePath = blob.pathname;
   } catch (err) {
-    console.error("Private signature upload failed", err);
-    return NextResponse.json(
-      { error: "We couldn't securely save your signature. Please try again." },
-      { status: 502 }
-    );
+    console.error("[checkout] Private signature upload failed", err);
+    return {
+      status: 502,
+      body: { error: "We couldn't securely save your signature. Please try again." },
+    };
   }
-  
-  
-  // Best-effort sync into the secured filing engine backend. Never blocks or
-  // fails checkout - see syncToFilingEngine's doc comment.
-await syncToFilingEngine({
-  recordId,
-  payload,
-  signaturePath,
-  courtFeeAmount: listedCourtFeeAmount,
-});
-  let checkoutUrl: string | null = null;
-  try {
-    if (totalAmount > 0) {
-      const lineItems: Stripe.Checkout.SessionCreateParams.LineItem[] = [];
 
-      if (serviceFeeAmount > 0) {
-        lineItems.push({
+  await syncToFilingEngine({ recordId, intake, signaturePath });
+
+  try {
+    const origin = siteOrigin();
+    const tokenQuery = intake.returnToken
+      ? `&token=${encodeURIComponent(intake.returnToken)}`
+      : "";
+    const session = await getStripe().checkout.sessions.create({
+      mode: "payment",
+      payment_method_types: ["card"],
+      customer_email: intake.email,
+      line_items: [
+        {
           price_data: {
             currency: "usd",
-            product_data: { name: `${payload.serviceType} Service Fee` },
-            unit_amount: Math.round(serviceFeeAmount * 100),
+            product_data: { name: `${intake.serviceType} Service Fee` },
+            unit_amount: service.fee * 100,
           },
           quantity: 1,
-        });
-      }
+        },
+      ],
+      metadata: {
+        notionRecordId: recordId,
+        serviceType: intake.serviceType,
+        ...(intake.submissionId ? { submissionId: intake.submissionId } : {}),
+      },
+      success_url: `${origin}/confirmation?id=${encodeURIComponent(recordId)}${tokenQuery}`,
+      cancel_url: intake.returnToken
+        ? `${origin}/checkout?token=${encodeURIComponent(intake.returnToken)}`
+        : `${origin}/checkout`,
+    });
 
-      const session = await stripe.checkout.sessions.create({
-        mode: "payment",
-        payment_method_types: ["card"],
-        line_items: lineItems,
-        metadata: { notionRecordId: recordId },
-        success_url: process.env.NEXT_PUBLIC_BASE_URL + "/confirmation?id=" + recordId,
-        cancel_url: process.env.NEXT_PUBLIC_BASE_URL + "/checkout",
-      });
-      checkoutUrl = session.url;
+    if (!session.url) {
+      console.error("[checkout] Stripe session had no URL");
+      return {
+        status: 502,
+        body: {
+          error: "Your intake was saved, but payment setup failed. Please contact support.",
+        },
+      };
     }
+
+    return {
+      status: 200,
+      body: { ok: true, recordId, checkoutUrl: session.url },
+    };
   } catch (err) {
-    console.error("Stripe checkout session creation failed", err);
-    return NextResponse.json(
-      { error: "Your intake was saved, but payment setup failed. Please contact support." },
-      { status: 502 }
+    console.error("[checkout] Stripe session creation failed", err);
+    return {
+      status: 502,
+      body: {
+        error: "Your intake was saved, but payment setup failed. Please contact support.",
+      },
+    };
+  }
+}
+
+export function OPTIONS(req: NextRequest) {
+  if (!isAllowedBrowserOrigin(req)) {
+    return new NextResponse(null, { status: 403, headers: { Vary: "Origin" } });
+  }
+  return new NextResponse(null, { status: 204, headers: browserCorsHeaders(req) });
+}
+
+export async function POST(req: NextRequest) {
+  if (!isAllowedBrowserOrigin(req)) {
+    return json(req, { error: "This origin is not allowed." }, 403);
+  }
+
+  if (!checkoutLimiter(clientAddress(req.headers))) {
+    return json(req, { error: "Too many checkout attempts. Please wait and try again." }, 429);
+  }
+
+  let body: unknown;
+  try {
+    body = await req.json();
+  } catch {
+    return json(req, { error: "Invalid JSON body" }, 400);
+  }
+
+  const parsed = validateIntake(body);
+  if (!parsed.ok) {
+    return json(
+      req,
+      { error: "Check the form and try again.", fields: parsed.errors },
+      422
     );
   }
 
-  return NextResponse.json({ ok: true, recordId, checkoutUrl });
+  const cacheKey = parsed.value.submissionId
+    ? [
+        parsed.value.submissionId,
+        parsed.value.serviceType,
+        parsed.value.email,
+        parsed.value.fullName,
+        parsed.value.caseNumber,
+        parsed.value.county,
+        parsed.value.dob,
+      ].join("|")
+    : null;
+  if (cacheKey) {
+    const cached = successCache.get(cacheKey);
+    if (cached && cached.expires > Date.now()) {
+      return json(req, cached.body, cached.status);
+    }
+    const pending = inflight.get(cacheKey);
+    if (pending) {
+      const result = await pending;
+      return json(req, result.body, result.status);
+    }
+  }
+
+  const work = createCheckout(parsed.value);
+  if (cacheKey) inflight.set(cacheKey, work);
+
+  try {
+    const result = await work;
+    if (cacheKey && result.status === 200) {
+      successCache.set(cacheKey, { ...result, expires: Date.now() + 15 * 60 * 1000 });
+    }
+    return json(req, result.body, result.status);
+  } finally {
+    if (cacheKey) inflight.delete(cacheKey);
+  }
 }

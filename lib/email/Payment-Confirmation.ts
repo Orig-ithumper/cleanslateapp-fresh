@@ -9,6 +9,7 @@ export type PaymentConfirmationData = {
   paymentDate: string;
   serviceFee: string;
   estimatedCourtFilingFee: string;
+  siteUrl: string;
 };
 
 function escapeHtml(value: string): string {
@@ -33,8 +34,9 @@ export function paymentConfirmationEmail(
   const paymentDate = escapeHtml(data.paymentDate);
   const serviceFee = escapeHtml(data.serviceFee);
   const estimatedCourtFilingFee = escapeHtml(
-  data.estimatedCourtFilingFee || "Not provided"  
+    data.estimatedCourtFilingFee || "Not provided"
   );
+  const siteUrl = escapeHtml(data.siteUrl);
 
   return `
   <!DOCTYPE html>
@@ -253,7 +255,7 @@ export function paymentConfirmationEmail(
             <strong style="color:#1A3C5E;">Questions about your order?</strong>
             <br>
             Visit:
-            <a href="https://my-clean-slate.com" style="color:#1A3C5E;">
+            <a href="https://www.my-clean-slate.com" style="color:#1A3C5E;">
               my-clean-slate.com
             </a>
             <br>
@@ -274,11 +276,11 @@ export function paymentConfirmationEmail(
               determined by the applicable court and governing law. No outcome
               is guaranteed.
               <br><br>
-              <a href="https://my-clean-slate.com/terms" style="color:#4CAF8C;">
+              <a href="${siteUrl}/terms" style="color:#4CAF8C;">
                 Terms of Service
               </a>
               &nbsp; | &nbsp;
-              <a href="https://my-clean-slate.com/privacy" style="color:#4CAF8C;">
+              <a href="${siteUrl}/privacy" style="color:#4CAF8C;">
                 Privacy Policy
               </a>
               <br><br>

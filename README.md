@@ -40,21 +40,9 @@ Stripe Checkout Session
         ↓
 Payment Confirmation
 Environment Variables
-Create a .env.local file:
+Copy `.env.example` to `.env.local`. Names only are listed there. Do not put real keys in the repo.
 
-
-
-
-Plain Text
-env isn’t fully supported. Syntax highlighting is based on Plain Text.
-
-NEXT_PUBLIC_BASE_URL=
- 
-NOTION_API_KEY=
-NOTION_DATABASE_ID=
- 
-STRIPE_SECRET_KEY=
-STRIPE_WEBHOOK_SECRET=
+The app reads `NOTION_DATA_SOURCE_ID`, not `NOTION_DATABASE_ID`. `INTAKE_SERVICE_TOKEN` must match `SERVICE_TOKEN` on the Railway backend. `NEXT_PUBLIC_BASE_URL` is the public origin of this app (`https://apply.my-clean-slate.com`), not the Squarespace site at `https://www.my-clean-slate.com`.
 Development
 Install dependencies:
 
@@ -88,7 +76,6 @@ Payment workflow
 Production deployment preparation
 Planned:
 
-Stripe webhook status updates
 Enhanced intake automation
 Additional state-specific workflows
 Administrative dashboard
