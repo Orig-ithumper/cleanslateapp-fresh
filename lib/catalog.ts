@@ -1,26 +1,25 @@
 /**
- * Service fees and the California court-fee estimate already shown on the
- * intake form. The backend SERVICE_CATALOG in
- * Orig-ithumper/My-Clean-Slate-Backend (app/filing/filing_engine.py) must
- * keep the same service names and service fees.
+ * Service fees charged by this app. The backend SERVICE_CATALOG in
+ * Orig-ithumper/My-Clean-Slate-Backend (app/filing/filing_engine.py) is a
+ * separate repository and is not updated by this change.
  *
  * The court figure is an estimate displayed to the client. It is not collected
- * at checkout. These are the amounts already published on the intake form.
- * Do not replace them with a different store price unless David approves it.
+ * at checkout. David set Expungement and Record Sealing at $199 on
+ * 2026-12-13. Felony Reduction and Early Termination stay at $149.
  */
 
 export const SERVICES = [
   {
     value: "Expungement",
     label: "Expungement",
-    fee: 249,
+    fee: 199,
     description:
       "Complete packet + county-specific forms + filing instructions.",
   },
   {
     value: "Record Sealing",
     label: "Record Sealing",
-    fee: 249,
+    fee: 199,
     description:
       "For eligible arrests or cases that did not result in conviction.",
   },
