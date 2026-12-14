@@ -11,7 +11,12 @@ import {
   type FlagKey,
 } from "../../lib/catalog";
 import { YES_NO_QUESTIONS } from "../../lib/intake-options";
-import { validateIntake, type ValidIntake, type YesNo } from "../../lib/intake-validation";
+import {
+  isPreviousFormIntake,
+  validateIntake,
+  type ValidIntake,
+  type YesNo,
+} from "../../lib/intake-validation";
 
 function ReviewRow({ label, value }: { label: string; value: string }) {
   return (
@@ -41,6 +46,7 @@ function CheckoutPageInner() {
   const router = useRouter();
   const [data, setData] = useState<ValidIntake | null>(null);
   const [notFound, setNotFound] = useState(false);
+  const [outdated, setOutdated] = useState(false);
   const [submitting, setSubmitting] = useState(false);
   const [submitError, setSubmitError] = useState<string | null>(null);
 
@@ -56,7 +62,12 @@ function CheckoutPageInner() {
       return;
     }
     try {
-      const parsed = validateIntake(JSON.parse(raw));
+      const saved = JSON.parse(raw) as unknown;
+      if (isPreviousFormIntake(saved)) {
+        setOutdated(true);
+        return;
+      }
+      const parsed = validateIntake(saved);
       if (!parsed.ok) {
         setNotFound(true);
         return;
@@ -95,6 +106,29 @@ function CheckoutPageInner() {
     } finally {
       setSubmitting(false);
     }
+  }
+
+  if (outdated) {
+    return (
+      <main className="min-h-screen bg-gray-50 px-4 py-10">
+        <div className="mx-auto max-w-xl rounded-lg bg-white p-8 text-center shadow-md">
+          <h1 className="mb-3 text-xl font-bold text-gray-800">
+            This checkout used the previous form
+          </h1>
+          <p className="mb-6 text-gray-600">
+            Please start the intake again. We need the additional case details
+            and your agreement to the terms before payment.
+          </p>
+          <button
+            type="button"
+            onClick={() => router.push("/")}
+            className="rounded-lg bg-indigo-600 px-6 py-3 font-semibold text-white shadow hover:bg-indigo-700"
+          >
+            Start the intake again
+          </button>
+        </div>
+      </main>
+    );
   }
 
   if (notFound) {

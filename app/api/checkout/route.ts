@@ -2,6 +2,7 @@ import { createHash, randomUUID } from "node:crypto";
 import { NextRequest, NextResponse } from "next/server";
 import { Client } from "@notionhq/client";
 import { del, head, put } from "@vercel/blob";
+import { deleteBlobWithRetry } from "../../../lib/blob-delete";
 import Stripe from "stripe";
 import { CALIFORNIA, serviceByType } from "../../../lib/catalog";
 import { filingAnswers, intakeBlocks, type IntakeBlock } from "../../../lib/intake-record";
@@ -35,6 +36,7 @@ type CheckoutResult = {
 
 const successCache = new Map<string, CheckoutResult & { expires: number }>();
 const inflight = new Map<string, Promise<CheckoutResult>>();
+const savedIntakes = new Map<string, { recordId: string; expires: number }>();
 
 function json(req: NextRequest, body: CheckoutBody, status: number) {
   return NextResponse.json(body, {
@@ -71,7 +73,7 @@ function serviceToken(): string | null {
 
 function cacheKey(intake: ValidIntake): string | null {
   if (!intake.submissionId) return null;
-  const { signature, ssn4, ...rest } = intake;
+  const { signature, ssn4, returnToken: _returnToken, ...rest } = intake;
   const signatureMark = createHash("sha256").update(signature).digest("hex").slice(0, 16);
   const ssnMark = ssn4 ? createHash("sha256").update(ssn4).digest("hex").slice(0, 16) : "";
   return `${intake.submissionId}|${signatureMark}|${ssnMark}|${JSON.stringify(rest)}`;
@@ -203,7 +205,10 @@ async function storedFileProblem(pathname: string): Promise<string | null> {
   try {
     const meta = await head(pathname);
     if (uploadUrlIsPublic(meta.url)) {
-      await del(pathname).catch(() => undefined);
+      const removed = await deleteBlobWithRetry(pathname, (target) => del(target));
+      if (!removed) {
+        console.error("[checkout] Public upload is still stored:", pathname);
+      }
       return "An uploaded file was not stored privately. Please upload it again.";
     }
     if (!isPrivateBlobUrl(meta.url) || meta.pathname !== pathname) {
@@ -257,6 +262,12 @@ async function createCheckout(intake: ValidIntake): Promise<CheckoutResult> {
     if (problem) return { status: 422, body: { error: problem } };
   }
 
+  const key = cacheKey(intake);
+  const saved = key ? savedIntakes.get(key) : undefined;
+  if (saved && saved.expires > Date.now()) {
+    return openStripeSession(intake, service.fee, saved.recordId);
+  }
+
   const activeFlags = Object.entries(intake.flags)
     .filter(([, value]) => value)
     .map(([key]) => key)
@@ -271,8 +282,10 @@ async function createCheckout(intake: ValidIntake): Promise<CheckoutResult> {
       addRandomSuffix: true,
     });
     if (!isPrivateBlobUrl(blob.url)) {
-      await del(blob.pathname).catch(() => undefined);
-      console.error("[checkout] Signature upload was not private");
+      const removed = await deleteBlobWithRetry(blob.pathname, (target) => del(target));
+      if (!removed) {
+        console.error("[checkout] Public signature is still stored:", blob.pathname);
+      }
       return {
         status: 502,
         body: { error: "We couldn't securely save your signature. Please try again." },
@@ -314,14 +327,29 @@ async function createCheckout(intake: ValidIntake): Promise<CheckoutResult> {
     recordId = page.id;
   } catch (err) {
     console.error("[checkout] Notion write failed", err);
+    const removed = await deleteBlobWithRetry(signaturePath, (target) => del(target));
+    if (!removed) {
+      console.error("[checkout] Signature blob remains after a failed save:", signaturePath);
+    }
     return {
       status: 502,
       body: { error: "We couldn't save your intake. Please try again shortly." },
     };
   }
 
-  await syncToFilingEngine({ recordId, intake, signaturePath });
+  if (key) {
+    savedIntakes.set(key, { recordId, expires: Date.now() + 15 * 60 * 1000 });
+  }
 
+  await syncToFilingEngine({ recordId, intake, signaturePath });
+  return openStripeSession(intake, service.fee, recordId);
+}
+
+async function openStripeSession(
+  intake: ValidIntake,
+  fee: number,
+  recordId: string
+): Promise<CheckoutResult> {
   try {
     const origin = siteOrigin();
     const tokenQuery = intake.returnToken
@@ -336,7 +364,7 @@ async function createCheckout(intake: ValidIntake): Promise<CheckoutResult> {
           price_data: {
             currency: "usd",
             product_data: { name: `${intake.serviceType} Service Fee` },
-            unit_amount: service.fee * 100,
+            unit_amount: fee * 100,
           },
           quantity: 1,
         },

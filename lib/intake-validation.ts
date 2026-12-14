@@ -167,6 +167,20 @@ export function isAtLeast18(isoDate: string, now = new Date()): boolean {
   return age >= 18 && age < 120;
 }
 
+/** Ten-digit US number. A leading 1 on an 11-digit value is the country code. */
+export function usPhoneDigits(value: string): string | null {
+  let digits = value.replace(/\D/g, "");
+  if (digits.length === 11 && digits.startsWith("1")) digits = digits.slice(1);
+  return digits.length === 10 ? digits : null;
+}
+
+export function isPreviousFormIntake(input: unknown): boolean {
+  const record = asRecord(input);
+  if (!record) return false;
+  const county = text(record.county);
+  return county.length > 0 && record.countyFiling === undefined && record.agreedToTerms === undefined;
+}
+
 function optionalId(value: unknown): string | null {
   if (typeof value !== "string" || !value) return null;
   return UUID.test(value) ? value : null;
@@ -244,10 +258,9 @@ export function validateIntake(
   }
 
   const phone = text(record.phone);
-  const digits = phone.replace(/\D/g, "");
+  const digits = usPhoneDigits(phone);
   if (
-    !phone ||
-    digits.length !== 10 ||
+    !digits ||
     !/^[\d\s()+.-]+$/.test(phone) ||
     hasDisallowedControls(phone, false)
   ) {
@@ -422,7 +435,7 @@ export function validateIntake(
       fullName,
       dob,
       email,
-      phone: `(${digits.slice(0, 3)}) ${digits.slice(3, 6)}-${digits.slice(6)}`,
+      phone: `(${(digits ?? "").slice(0, 3)}) ${(digits ?? "").slice(3, 6)}-${(digits ?? "").slice(6)}`,
       contactMethod: contactMethod as ContactMethod | "",
       ssn4,
       recordType,

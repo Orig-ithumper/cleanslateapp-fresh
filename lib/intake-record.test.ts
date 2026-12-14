@@ -56,6 +56,8 @@ test("Notion body is readable and does not contain the SSN", () => {
   assert.match(text, /Have you completed probation\? Not answered/);
   assert.match(text, /Friend\/Family/);
   assert.match(text, /signatures\/ada-abc.png/);
+  assert.match(text, /Agreed to the terms and conditions: Yes/);
+  assert.match(text, /not a law firm/);
   assert.match(text, /Sex offense/);
 });
 
@@ -71,6 +73,8 @@ test("filing answers include the new fields and the SSN only for the backend", (
   assert.equal(answers.referralSource, "Friend/Family");
   assert.equal(answers.caseDescription, "Arrest only. No conviction.");
   assert.equal(answers.contactMethod, "Text");
+  assert.equal(answers.agreedToTerms, true);
+  assert.equal(answers.acknowledged, true);
 
   const withoutSsn = { ...intake, ssn4: null };
   const omitted = filingAnswers(withoutSsn, {

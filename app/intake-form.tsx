@@ -79,7 +79,9 @@ function newId(): string {
 }
 
 function formatPhoneInput(value: string): string {
-  const digits = value.replace(/\D/g, "").slice(0, 10);
+  let digits = value.replace(/\D/g, "");
+  if (digits.length >= 11 && digits.startsWith("1")) digits = digits.slice(1);
+  digits = digits.slice(0, 10);
   if (digits.length <= 3) return digits ? `(${digits}` : "";
   if (digits.length <= 6) return `(${digits.slice(0, 3)}) ${digits.slice(3)}`;
   return `(${digits.slice(0, 3)}) ${digits.slice(3, 6)}-${digits.slice(6)}`;
@@ -250,13 +252,29 @@ async function storePrivateFile(
     clientPayload: JSON.stringify({ submissionId, kind }),
     multipart: file.size >= 5 * 1024 * 1024,
   });
-  if (uploadUrlIsPublic(blob.url)) {
-    throw new Error("That file was not stored privately. Please try again.");
-  }
-  if (!isStoredIntakePath(blob.pathname, submissionId, kind)) {
+  if (uploadUrlIsPublic(blob.url) || !isStoredIntakePath(blob.pathname, submissionId, kind)) {
+    const removed = await discardStoredFile(blob.pathname);
+    if (!removed) {
+      throw new Error(
+        "That file was not stored privately, and we couldn't remove it. Please contact support."
+      );
+    }
     throw new Error("That file was not stored privately. Please try again.");
   }
   return { pathname: blob.pathname, name: file.name };
+}
+
+async function discardStoredFile(pathname: string): Promise<boolean> {
+  try {
+    const response = await fetch("/api/upload/remove", {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({ pathname }),
+    });
+    return response.ok;
+  } catch {
+    return false;
+  }
 }
 
 function FieldError({ id, message }: { id: string; message?: string }) {
@@ -312,6 +330,9 @@ export default function DynamicIntakeForm() {
   const panelRef = useRef<HTMLDivElement>(null);
   const summaryRef = useRef<HTMLDivElement>(null);
   const submissionId = useRef<string | null>(null);
+  const courtDocsRef = useRef<StoredFile[]>([]);
+  const governmentIdRef = useRef<StoredFile | null>(null);
+  const uploadChain = useRef(Promise.resolve());
 
   const [step, setStep] = useState(0);
   const [errors, setErrors] = useState<FieldErrors>({});
@@ -470,6 +491,11 @@ export default function DynamicIntakeForm() {
   ]);
 
   useEffect(() => {
+    courtDocsRef.current = courtDocs;
+    governmentIdRef.current = governmentId;
+  }, [courtDocs, governmentId]);
+
+  useEffect(() => {
     panelRef.current?.focus();
     window.scrollTo({ top: 0, behavior: "smooth" });
   }, [step]);
@@ -599,8 +625,52 @@ export default function DynamicIntakeForm() {
     else finish();
   }
 
+  function enqueueUpload(work: () => Promise<void>): Promise<void> {
+    const run = uploadChain.current.then(work, work);
+    uploadChain.current = run.then(
+      () => undefined,
+      () => undefined
+    );
+    return run;
+  }
+
+  function rememberCourtDoc(stored: StoredFile): "added" | "full" | "duplicate" {
+    const current = courtDocsRef.current;
+    if (current.some((item) => item.pathname === stored.pathname)) return "duplicate";
+    if (current.length >= MAX_COURT_DOCS) return "full";
+    const next = [...current, stored];
+    courtDocsRef.current = next;
+    setCourtDocs(next);
+    return "added";
+  }
+
+  async function removeStoredFile(pathname: string, kind: UploadKind) {
+    setUploading((count) => count + 1);
+    try {
+      const removed = await discardStoredFile(pathname);
+      if (!removed) {
+        setUploadError("We couldn't remove that file. Please try again.");
+        return;
+      }
+      if (kind === "court") {
+        const next = courtDocsRef.current.filter((file) => file.pathname !== pathname);
+        courtDocsRef.current = next;
+        setCourtDocs(next);
+      } else if (governmentIdRef.current?.pathname === pathname) {
+        governmentIdRef.current = null;
+        setGovernmentId(null);
+      }
+    } finally {
+      setUploading((count) => count - 1);
+    }
+  }
+
   async function acceptFiles(list: File[], kind: UploadKind) {
     if (list.length === 0) return;
+    await enqueueUpload(() => storeSelectedFiles(list, kind));
+  }
+
+  async function storeSelectedFiles(list: File[], kind: UploadKind) {
     setUploadError(null);
     setErrors((current) => {
       const next = { ...current };
@@ -619,7 +689,15 @@ export default function DynamicIntakeForm() {
       setUploading((count) => count + 1);
       try {
         const stored = await storePrivateFile(file, "id", ensureSubmissionId());
+        const previous = governmentIdRef.current;
+        governmentIdRef.current = stored;
         setGovernmentId(stored);
+        if (previous && previous.pathname !== stored.pathname) {
+          const removed = await discardStoredFile(previous.pathname);
+          if (!removed) {
+            setUploadError("We couldn't remove the previous ID. Please try again.");
+          }
+        }
       } catch (err) {
         setUploadError(uploadFailureMessage(err));
       } finally {
@@ -628,7 +706,7 @@ export default function DynamicIntakeForm() {
       return;
     }
 
-    const room = MAX_COURT_DOCS - courtDocs.length;
+    const room = MAX_COURT_DOCS - courtDocsRef.current.length;
     if (room <= 0) {
       setUploadError(`You can upload up to ${MAX_COURT_DOCS} court documents.`);
       return;
@@ -646,11 +724,15 @@ export default function DynamicIntakeForm() {
       setUploading((count) => count + 1);
       try {
         const stored = await storePrivateFile(file, "court", ensureSubmissionId());
-        setCourtDocs((current) => {
-          if (current.length >= MAX_COURT_DOCS) return current;
-          if (current.some((item) => item.pathname === stored.pathname)) return current;
-          return [...current, stored];
-        });
+        const outcome = rememberCourtDoc(stored);
+        if (outcome === "full") {
+          const removed = await discardStoredFile(stored.pathname);
+          setUploadError(
+            removed
+              ? `You can upload up to ${MAX_COURT_DOCS} court documents.`
+              : "We couldn't remove an extra file. Please try again."
+          );
+        }
       } catch (err) {
         setUploadError(uploadFailureMessage(err));
       } finally {
@@ -1182,9 +1264,7 @@ export default function DynamicIntakeForm() {
                 />
                 <FileList
                   files={courtDocs}
-                  onRemove={(pathname) =>
-                    setCourtDocs((current) => current.filter((file) => file.pathname !== pathname))
-                  }
+                  onRemove={(pathname) => void removeStoredFile(pathname, "court")}
                 />
                 <UploadZone
                   id="governmentId"
@@ -1200,7 +1280,7 @@ export default function DynamicIntakeForm() {
                 />
                 <FileList
                   files={governmentId ? [governmentId] : []}
-                  onRemove={() => setGovernmentId(null)}
+                  onRemove={(pathname) => void removeStoredFile(pathname, "id")}
                 />
                 {uploading > 0 && (
                   <p className="text-sm text-gray-600" role="status">

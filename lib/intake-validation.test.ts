@@ -1,6 +1,6 @@
 import assert from "node:assert/strict";
 import test from "node:test";
-import { errorsForStep, validateIntake } from "./intake-validation.ts";
+import { errorsForStep, isPreviousFormIntake, validateIntake } from "./intake-validation.ts";
 
 const NOW = new Date("2026-12-13T20:00:00.000Z");
 const SUBMISSION_ID = "11111111-1111-4111-8111-111111111111";
@@ -110,6 +110,26 @@ test("allows a blank case number, contact method, and SSN", () => {
   assert.equal(result.value.contactMethod, "");
   assert.equal(result.value.ssn4, null);
   assert.equal(result.value.additionalCases.length, 0);
+});
+
+test("keeps the last ten digits when a US country code is included", () => {
+  const result = validateIntake(payload({ phone: "+1 (415) 555-0100" }), NOW);
+  assert.equal(result.ok, true);
+  if (!result.ok) return;
+  assert.equal(result.value.phone, "(415) 555-0100");
+});
+
+test("recognizes an intake saved by the previous form", () => {
+  assert.equal(
+    isPreviousFormIntake({
+      serviceType: "Expungement",
+      county: "Alameda",
+      charge: "PC 484",
+      acknowledged: true,
+    }),
+    true
+  );
+  assert.equal(isPreviousFormIntake(payload()), false);
 });
 
 test("keeps a 4-digit SSN and rejects anything else", () => {

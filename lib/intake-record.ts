@@ -116,6 +116,14 @@ export function intakeBlocks(intake: ValidIntake, signaturePath: string): Intake
   });
 
   push({ type: "heading_2", text: "Signature" });
+  push({
+    type: "bulleted_list_item",
+    text: "Agreed to the terms and conditions: Yes",
+  });
+  push({
+    type: "bulleted_list_item",
+    text: "Acknowledged that My-Clean-Slate is not a law firm and does not provide legal advice: Yes",
+  });
   push({ type: "bulleted_list_item", text: `Date: ${shown(intake.signDate)}` });
   push({
     type: "bulleted_list_item",
@@ -159,6 +167,7 @@ export function filingAnswers(
     governmentIdPath: intake.governmentId,
     signDate: intake.signDate,
     agreedToTerms: true,
+    acknowledged: true,
     flags: intake.flags,
     signaturePath: extra.signaturePath,
     submissionId: intake.submissionId,

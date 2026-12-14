@@ -1,12 +1,17 @@
 import { handleUpload, type HandleUploadBody } from "@vercel/blob/client";
+import { del } from "@vercel/blob";
 import { NextRequest, NextResponse } from "next/server";
+import { deleteBlobWithRetry } from "../../../lib/blob-delete";
 import { browserCorsHeaders, isAllowedBrowserOrigin } from "../../../lib/origin";
 import { clientAddress, createRateLimiter } from "../../../lib/rate-limit";
+import { reserveUploadSlot } from "../../../lib/upload-quota";
 import {
   MAX_UPLOAD_BYTES,
   contentTypeForExtension,
   extensionOf,
   requestedUploadPathError,
+  uploadUrlIsPublic,
+  type UploadKind,
 } from "../../../lib/uploads";
 
 export const runtime = "nodejs";
@@ -23,6 +28,18 @@ function json(req: NextRequest, body: Record<string, unknown>, status: number) {
       ...browserCorsHeaders(req),
     },
   });
+}
+
+function uploadQuotaError(clientPayload: string | null): string | null {
+  if (!clientPayload) return "Upload path was rejected.";
+  try {
+    const parsed = JSON.parse(clientPayload) as { submissionId?: unknown; kind?: unknown };
+    if (typeof parsed.submissionId !== "string") return "Upload path was rejected.";
+    if (parsed.kind !== "court" && parsed.kind !== "id") return "Upload path was rejected.";
+    return reserveUploadSlot(parsed.submissionId, parsed.kind as UploadKind);
+  } catch {
+    return "Upload path was rejected.";
+  }
 }
 
 export function OPTIONS(req: NextRequest) {
@@ -67,13 +84,26 @@ export async function POST(req: NextRequest) {
         if (problem) throw new Error(problem);
         const contentType = contentTypeForExtension(extensionOf(pathname));
         if (!contentType) throw new Error("Use a PDF, JPG, PNG, or DOCX file.");
+        const quota = uploadQuotaError(clientPayload);
+        if (quota) throw new Error(quota);
         return {
+          // The Blob client token signs these fields. access is included so a
+          // caller cannot ask this token to store a public file.
+          access: "private" as const,
           allowedContentTypes: [contentType],
           maximumSizeInBytes: MAX_UPLOAD_BYTES,
           addRandomSuffix: true,
           allowOverwrite: false,
           tokenPayload: clientPayload,
         };
+      },
+      onUploadCompleted: async ({ blob }) => {
+        if (!uploadUrlIsPublic(blob.url)) return;
+        const removed = await deleteBlobWithRetry(blob.pathname, (target) => del(target));
+        if (!removed) {
+          console.error("[upload] Public upload is still stored:", blob.pathname);
+        }
+        throw new Error("That file was not stored privately.");
       },
     });
     return NextResponse.json(result, {
@@ -86,7 +116,10 @@ export async function POST(req: NextRequest) {
     const message = err instanceof Error ? err.message : "";
     const safe =
       message === "Use a PDF, JPG, PNG, or DOCX file." ||
-      message === "Upload path was rejected."
+      message === "Upload path was rejected." ||
+      message === "That file was not stored privately." ||
+      message.startsWith("You can upload") ||
+      message.startsWith("Only one government")
         ? message
         : "Upload was rejected.";
     return json(req, { error: safe }, 400);

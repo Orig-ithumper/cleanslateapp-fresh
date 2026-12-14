@@ -15,6 +15,7 @@ export default function SignaturePad({
   const drawingRef = useRef(false);
   const activePointerRef = useRef<number | null>(null);
   const [hasDrawn, setHasDrawn] = useState(false);
+  const loadId = useRef(0);
 
   function prepareCanvas() {
     const canvas = canvasRef.current;
@@ -38,15 +39,20 @@ export default function SignaturePad({
   useEffect(() => {
     const canvas = canvasRef.current;
     const ctx = canvas?.getContext("2d");
-    if (!canvas || !ctx) return;
-    if (!value) return;
+    if (!canvas || !ctx || !value) return;
+    const id = loadId.current + 1;
+    loadId.current = id;
     const image = new Image();
     image.onload = () => {
+      if (loadId.current !== id) return;
       ctx.clearRect(0, 0, canvas.width, canvas.height);
       ctx.drawImage(image, 0, 0, canvas.width, canvas.height);
       setHasDrawn(true);
     };
     image.src = value;
+    return () => {
+      if (loadId.current === id) loadId.current += 1;
+    };
   }, [value]);
 
   function getPosition(
