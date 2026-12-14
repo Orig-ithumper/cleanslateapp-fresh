@@ -1,5 +1,6 @@
 import { BlobNotFoundError, del, head } from "@vercel/blob";
 import { NextRequest, NextResponse } from "next/server";
+import { blobStoreConfigured } from "../../../../lib/blob-auth";
 import { deleteBlobWithRetry } from "../../../../lib/blob-delete";
 import { browserCorsHeaders, isAllowedBrowserOrigin } from "../../../../lib/origin";
 import { clientAddress, createRateLimiter } from "../../../../lib/rate-limit";
@@ -19,10 +20,11 @@ function json(req: NextRequest, body: Record<string, unknown>, status: number) {
 }
 
 function ownedUpload(pathname: string): { submissionId: string; kind: UploadKind } | null {
-  const match = /^intake-uploads\/([0-9a-f-]{36})\/(court|id)\//i.exec(pathname);
+  const match = /^intake-uploads\/([0-9a-f-]{36})\/(court|id|dd214)\//i.exec(pathname);
   if (!match) return null;
   const submissionId = match[1];
-  const kind = match[2].toLowerCase() === "id" ? "id" : "court";
+  const folder = match[2].toLowerCase();
+  const kind: UploadKind = folder === "id" ? "id" : folder === "dd214" ? "dd214" : "court";
   if (!isStoredIntakePath(pathname, submissionId, kind)) return null;
   return { submissionId, kind };
 }
@@ -41,8 +43,8 @@ export async function POST(req: NextRequest) {
   if (!removeLimiter(clientAddress(req.headers))) {
     return json(req, { error: "Too many requests. Please wait and try again." }, 429);
   }
-  if (!process.env.BLOB_READ_WRITE_TOKEN) {
-    console.error("[upload] BLOB_READ_WRITE_TOKEN is not configured");
+  if (!blobStoreConfigured()) {
+    console.error("[upload] Blob store is not configured");
     return json(req, { error: "File removal is temporarily unavailable." }, 503);
   }
 

@@ -207,3 +207,52 @@ test("rejects an additional case outside the county list", () => {
   if (result.ok) return;
   assert.match(result.errors.additionalCases ?? "", /California county/);
 });
+
+test("a veteran may skip the DD214 and still pay the full fee path", () => {
+  const result = validateIntake(payload({ veteran: "yes" }), NOW);
+  assert.equal(result.ok, true);
+  if (!result.ok) return;
+  assert.equal(result.value.veteran, "yes");
+  assert.equal(result.value.dd214, null);
+  assert.equal(result.value.serviceType, "Expungement");
+});
+
+test("keeps a private DD214 and drops one sent without a yes", () => {
+  const path = `intake-uploads/${SUBMISSION_ID}/dd214/DD214-ab12.pdf`;
+  const kept = validateIntake(payload({ veteran: "yes", dd214: path }), NOW);
+  assert.equal(kept.ok, true);
+  if (!kept.ok) return;
+  assert.equal(kept.value.dd214, path);
+
+  const dropped = validateIntake(payload({ veteran: "no", dd214: path }), NOW);
+  assert.equal(dropped.ok, true);
+  if (!dropped.ok) return;
+  assert.equal(dropped.value.veteran, "no");
+  assert.equal(dropped.value.dd214, null);
+
+  const skipped = validateIntake(payload({}), NOW);
+  assert.equal(skipped.ok, true);
+  if (!skipped.ok) return;
+  assert.equal(skipped.value.veteran, "");
+  assert.equal(skipped.value.dd214, null);
+});
+
+test("rejects a DD214 stored outside the DD214 folder", () => {
+  const result = validateIntake(
+    payload({
+      veteran: "yes",
+      dd214: `intake-uploads/${SUBMISSION_ID}/id/DD214.pdf`,
+    }),
+    NOW
+  );
+  assert.equal(result.ok, false);
+  if (result.ok) return;
+  assert.equal(result.errors.dd214, "Upload the DD214 again from this form.");
+});
+
+test("rejects an answer that is not yes or no for the veteran question", () => {
+  const result = validateIntake(payload({ veteran: "maybe" }), NOW);
+  assert.equal(result.ok, false);
+  if (result.ok) return;
+  assert.equal(result.errors.veteran, "Choose Yes or No.");
+});

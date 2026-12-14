@@ -61,6 +61,10 @@ export type ValidIntake = {
   additionalCases: AdditionalCase[];
   courtDocs: string[];
   governmentId: string | null;
+  /** Optional. Blank when the client skipped the question. */
+  veteran: YesNo;
+  /** Private Blob path. Present only when veteran is yes and a file was uploaded. */
+  dd214: string | null;
   referralSource: string;
   agreedToTerms: true;
   signature: string;
@@ -89,7 +93,7 @@ export const STEP_FIELD_KEYS = [
     "additionalCases",
     "flags",
   ],
-  ["courtDocs", "governmentId"],
+  ["courtDocs", "governmentId", "veteran", "dd214"],
   ["referralSource"],
   ["agreedToTerms", "acknowledged", "signature"],
 ] as const;
@@ -380,7 +384,27 @@ export function validateIntake(
 
   const submissionId = optionalId(record.submissionId);
   const courtDocs = readPaths(record.courtDocs, "court", submissionId, errors, "courtDocs");
-  const governmentId = readGovernmentId(record.governmentId, submissionId, errors);
+  const governmentId = readSingleUpload(
+    record.governmentId,
+    "id",
+    submissionId,
+    errors,
+    "governmentId",
+    "Upload the government ID again from this form."
+  );
+  const veteran = yesNo(record.veteran);
+  if (veteran === null) errors.veteran = "Choose Yes or No.";
+  const dd214 =
+    veteran === "yes"
+      ? readSingleUpload(
+          record.dd214,
+          "dd214",
+          submissionId,
+          errors,
+          "dd214",
+          "Upload the DD214 again from this form."
+        )
+      : null;
 
   const signature = typeof record.signature === "string" ? record.signature : "";
   if (
@@ -423,7 +447,15 @@ export function validateIntake(
     flags[key] = value;
   }
 
-  if (Object.keys(errors).length > 0 || !service || probationCompleted === null || outstandingFines === null || currentlyOnProbation === null || multipleCases === null) {
+  if (
+    Object.keys(errors).length > 0 ||
+    !service ||
+    probationCompleted === null ||
+    outstandingFines === null ||
+    currentlyOnProbation === null ||
+    multipleCases === null ||
+    veteran === null
+  ) {
     return { ok: false, errors };
   }
 
@@ -453,6 +485,8 @@ export function validateIntake(
       additionalCases,
       courtDocs,
       governmentId,
+      veteran,
+      dd214,
       referralSource,
       agreedToTerms: true,
       signature,
@@ -501,19 +535,22 @@ function readPaths(
   return paths;
 }
 
-function readGovernmentId(
+function readSingleUpload(
   value: unknown,
+  kind: UploadKind,
   submissionId: string | null,
-  errors: FieldErrors
+  errors: FieldErrors,
+  key: string,
+  invalidMessage: string
 ): string | null {
   if (value === undefined || value === null || value === "") return null;
   if (typeof value !== "string") {
-    errors.governmentId = "Uploaded files could not be read.";
+    errors[key] = "Uploaded files could not be read.";
     return null;
   }
   const pathname = value.trim();
-  if (!submissionId || !isStoredIntakePath(pathname, submissionId, "id")) {
-    errors.governmentId = "Upload the government ID again from this form.";
+  if (!submissionId || !isStoredIntakePath(pathname, submissionId, kind)) {
+    errors[key] = invalidMessage;
     return null;
   }
   return pathname;

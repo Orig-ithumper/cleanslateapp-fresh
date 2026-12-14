@@ -2,9 +2,19 @@ import { createHash, randomUUID } from "node:crypto";
 import { NextRequest, NextResponse } from "next/server";
 import { Client } from "@notionhq/client";
 import { del, head, put } from "@vercel/blob";
+import { blobStoreConfigured } from "../../../lib/blob-auth";
 import { deleteBlobWithRetry } from "../../../lib/blob-delete";
 import Stripe from "stripe";
 import { CALIFORNIA, serviceByType } from "../../../lib/catalog";
+import {
+  VETERAN_DISCOUNT_PROPERTY,
+  checkboxIfPresent,
+  notionSchemaProperties,
+  screenEligibility,
+  screeningBlocks,
+  screeningNotionProperties,
+  type ScreeningResult,
+} from "../../../lib/eligibility";
 import { filingAnswers, intakeBlocks, type IntakeBlock } from "../../../lib/intake-record";
 import {
   decodeSignaturePng,
@@ -103,6 +113,7 @@ async function syncToFilingEngine(params: {
   recordId: string;
   intake: ValidIntake;
   signaturePath: string;
+  screening: ScreeningResult | null;
 }): Promise<void> {
   const baseUrl = process.env.CASE_MASTER_API_URL?.replace(/\/+$/, "");
   const token = serviceToken();
@@ -117,8 +128,12 @@ async function syncToFilingEngine(params: {
     "Content-Type": "application/json",
     "X-Service-Token": token,
   };
-  const { intake, recordId, signaturePath } = params;
-  const answers = filingAnswers(intake, { notionRecordId: recordId, signaturePath });
+  const { intake, recordId, signaturePath, screening } = params;
+  const answers = filingAnswers(intake, {
+    notionRecordId: recordId,
+    signaturePath,
+    screening,
+  });
 
   let intakeId: number | null = null;
   try {
@@ -186,6 +201,84 @@ function richText(value: string) {
   return { rich_text: [{ text: { content } }] };
 }
 
+function suggestEligibility(intake: ValidIntake): ScreeningResult | null {
+  try {
+    return screenEligibility(intake);
+  } catch (err) {
+    console.error(
+      "[checkout] Eligibility screening failed",
+      err instanceof Error ? err.name : "unknown"
+    );
+    return null;
+  }
+}
+
+function pageBlocks(
+  intake: ValidIntake,
+  signaturePath: string,
+  screening: ScreeningResult | null
+): IntakeBlock[] {
+  const body = intakeBlocks(intake, signaturePath);
+  if (!screening) return body;
+  return [...screeningBlocks(screening), ...body];
+}
+
+const STAFF_COLUMN_BUDGET_MS = 2500;
+
+function withDeadline<T>(work: Promise<T>, ms: number): Promise<T> {
+  return new Promise((resolve, reject) => {
+    const timer = setTimeout(() => reject(new Error("deadline")), ms);
+    work.then(
+      (value) => {
+        clearTimeout(timer);
+        resolve(value);
+      },
+      (error) => {
+        clearTimeout(timer);
+        reject(error);
+      }
+    );
+  });
+}
+
+/**
+ * Optional columns are read before the page is created and included in that
+ * one write. A slow lookup is abandoned. A rejected column is omitted and
+ * the page is created again without it. There is no later update, so a staff
+ * edit cannot be overwritten, and checkout is not left waiting on Notion
+ * after the page exists.
+ */
+async function staffColumnsForCreate(
+  screening: ScreeningResult | null,
+  veteranRequested: boolean
+): Promise<ReturnType<typeof screeningNotionProperties>> {
+  const dataSourceId = process.env.NOTION_DATA_SOURCE_ID;
+  if (!dataSourceId) return {};
+  try {
+    const source = await withDeadline(
+      getNotion().dataSources.retrieve({ data_source_id: dataSourceId }),
+      STAFF_COLUMN_BUDGET_MS
+    );
+    const schema = notionSchemaProperties(source);
+    return {
+      ...(screening ? screeningNotionProperties(schema, screening) : {}),
+      ...checkboxIfPresent(schema, VETERAN_DISCOUNT_PROPERTY, veteranRequested),
+    };
+  } catch (err) {
+    console.error(
+      "[checkout] Optional Notion columns were skipped",
+      err instanceof Error ? err.name : "unknown"
+    );
+    return {};
+  }
+}
+
+function notionRejectedProperty(err: unknown): boolean {
+  if (!err || typeof err !== "object") return false;
+  const code = (err as { code?: unknown }).code;
+  return code === "validation_error";
+}
+
 function notionBlock(block: IntakeBlock) {
   const rich_text = [{ type: "text" as const, text: { content: block.text } }];
   if (block.type === "heading_2") {
@@ -239,7 +332,7 @@ async function createCheckout(intake: ValidIntake): Promise<CheckoutResult> {
     !process.env.NOTION_API_KEY ||
     !process.env.NOTION_DATA_SOURCE_ID ||
     !process.env.STRIPE_SECRET_KEY ||
-    !process.env.BLOB_READ_WRITE_TOKEN
+    !blobStoreConfigured()
   ) {
     console.error("[checkout] Missing Notion, Stripe, or Blob configuration");
     return {
@@ -256,6 +349,7 @@ async function createCheckout(intake: ValidIntake): Promise<CheckoutResult> {
   const uploads = [
     ...intake.courtDocs,
     ...(intake.governmentId ? [intake.governmentId] : []),
+    ...(intake.dd214 ? [intake.dd214] : []),
   ];
   for (const pathname of uploads) {
     const problem = await storedFileProblem(pathname);
@@ -268,6 +362,8 @@ async function createCheckout(intake: ValidIntake): Promise<CheckoutResult> {
     return openStripeSession(intake, service.fee, saved.recordId);
   }
 
+  const screening = suggestEligibility(intake);
+  const staffColumns = await staffColumnsForCreate(screening, intake.veteran === "yes");
   const activeFlags = Object.entries(intake.flags)
     .filter(([, value]) => value)
     .map(([key]) => key)
@@ -300,31 +396,47 @@ async function createCheckout(intake: ValidIntake): Promise<CheckoutResult> {
     };
   }
 
+  const intakeProperties = {
+    Name: { title: [{ text: { content: intake.fullName } }] },
+    Email: { email: intake.email },
+    Phone: { phone_number: intake.phone },
+    State: { select: { name: intake.state } },
+    DOB: { date: { start: intake.dob } },
+    "Case Number": richText(intake.caseNumber),
+    County: richText(intake.county),
+    Year: richText(intake.year),
+    Charge: richText(intake.recordType),
+    Disposition: richText(""),
+    "Service Type": { select: { name: intake.serviceType } },
+    "Service Fee": { number: service.fee },
+    "Filing Fee": { number: CALIFORNIA.estimatedCourtFilingFee },
+    "Waiver Available": { checkbox: CALIFORNIA.waiverAvailable },
+    Flags: { rich_text: [{ text: { content: activeFlags || "None" } }] },
+    "Payment Status": { select: { name: "Pending" } },
+  };
+  const pageChildren = pageBlocks(intake, signaturePath, screening).map(notionBlock);
+
   let recordId: string;
   try {
-    const page = await getNotion().pages.create({
-      parent: { data_source_id: process.env.NOTION_DATA_SOURCE_ID! },
-      properties: {
-        Name: { title: [{ text: { content: intake.fullName } }] },
-        Email: { email: intake.email },
-        Phone: { phone_number: intake.phone },
-        State: { select: { name: intake.state } },
-        DOB: { date: { start: intake.dob } },
-        "Case Number": richText(intake.caseNumber),
-        County: richText(intake.county),
-        Year: richText(intake.year),
-        Charge: richText(intake.recordType),
-        Disposition: richText(""),
-        "Service Type": { select: { name: intake.serviceType } },
-        "Service Fee": { number: service.fee },
-        "Filing Fee": { number: CALIFORNIA.estimatedCourtFilingFee },
-        "Waiver Available": { checkbox: CALIFORNIA.waiverAvailable },
-        Flags: { rich_text: [{ text: { content: activeFlags || "None" } }] },
-        "Payment Status": { select: { name: "Pending" } },
-      },
-      children: intakeBlocks(intake, signaturePath).map(notionBlock),
-    });
-    recordId = page.id;
+    const notion = getNotion();
+    const parent = { data_source_id: process.env.NOTION_DATA_SOURCE_ID! };
+    try {
+      const page = await notion.pages.create({
+        parent,
+        properties: { ...intakeProperties, ...staffColumns },
+        children: pageChildren,
+      });
+      recordId = page.id;
+    } catch (err) {
+      if (Object.keys(staffColumns).length === 0 || !notionRejectedProperty(err)) throw err;
+      console.error("[checkout] Optional Notion columns were rejected; saving without them", err);
+      const page = await notion.pages.create({
+        parent,
+        properties: intakeProperties,
+        children: pageChildren,
+      });
+      recordId = page.id;
+    }
   } catch (err) {
     console.error("[checkout] Notion write failed", err);
     const removed = await deleteBlobWithRetry(signaturePath, (target) => del(target));
@@ -341,7 +453,7 @@ async function createCheckout(intake: ValidIntake): Promise<CheckoutResult> {
     savedIntakes.set(key, { recordId, expires: Date.now() + 15 * 60 * 1000 });
   }
 
-  await syncToFilingEngine({ recordId, intake, signaturePath });
+  await syncToFilingEngine({ recordId, intake, signaturePath, screening });
   return openStripeSession(intake, service.fee, recordId);
 }
 
@@ -364,6 +476,7 @@ async function openStripeSession(
           price_data: {
             currency: "usd",
             product_data: { name: `${intake.serviceType} Service Fee` },
+            // Full service fee. A verified DD214 is refunded later, not discounted here.
             unit_amount: fee * 100,
           },
           quantity: 1,
