@@ -30,8 +30,9 @@ export default function PrivacyPage() {
             connected.
           </li>
           <li>
-            <strong>Documents you upload:</strong> optional court papers and a government-issued
-            ID. These files are stored privately and are not published on the web.
+            <strong>Documents you upload:</strong> optional court papers, a government-issued
+            ID, and, if you ask for the veteran refund, an optional DD214. These files are
+            stored privately and are not published on the web.
           </li>
           <li>
             <strong>Payment information:</strong> processed by Stripe. We never see or store

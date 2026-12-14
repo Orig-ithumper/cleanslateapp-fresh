@@ -23,6 +23,20 @@ test("accepts a court-document upload path for this submission", () => {
   );
 });
 
+test("accepts one DD214 in its own folder", () => {
+  const pathname = `intake-uploads/${ID}/dd214/DD214.pdf`;
+  assert.equal(
+    requestedUploadPathError(pathname, JSON.stringify({ submissionId: ID, kind: "dd214" })),
+    null
+  );
+  assert.equal(isStoredIntakePath(`intake-uploads/${ID}/dd214/DD214-Ab12.pdf`, ID, "dd214"), true);
+  assert.equal(isStoredIntakePath(`intake-uploads/${ID}/id/DD214.pdf`, ID, "dd214"), false);
+  assert.equal(
+    requestedUploadPathError(pathname, JSON.stringify({ submissionId: ID, kind: "id" })),
+    "Upload path was rejected."
+  );
+});
+
 test("rejects paths outside the private intake folder", () => {
   assert.equal(
     requestedUploadPathError("signatures/secret.png", JSON.stringify({ submissionId: ID, kind: "id" })),

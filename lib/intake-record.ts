@@ -1,4 +1,4 @@
-import { FLAG_KEYS, FLAG_LABELS } from "./catalog.ts";
+import { FLAG_KEYS, FLAG_LABELS, formatUsdFromCents, veteranRefundDueCents } from "./catalog.ts";
 import type { ScreeningResult } from "./eligibility.ts";
 import { YES_NO_QUESTIONS } from "./intake-options.ts";
 import type { ValidIntake, YesNo } from "./intake-validation.ts";
@@ -110,6 +110,26 @@ export function intakeBlocks(intake: ValidIntake, signaturePath: string): Intake
       : "Government-issued ID: None uploaded",
   });
 
+  const refundDue = formatUsdFromCents(
+    veteranRefundDueCents(intake.serviceType, intake.veteran)
+  );
+  push({ type: "heading_2", text: "Veteran discount" });
+  push({
+    type: "bulleted_list_item",
+    text: `U.S. military veteran: ${yesNoLabel(intake.veteran)}`,
+  });
+  push({
+    type: "bulleted_list_item",
+    text: intake.dd214 ? "DD214 uploaded: Yes" : "DD214 uploaded: No",
+  });
+  if (intake.dd214) {
+    push({ type: "bulleted_list_item", text: `DD214 file: ${intake.dd214}` });
+  }
+  push({
+    type: "bulleted_list_item",
+    text: `Refund due after DD214 verification: ${refundDue}`,
+  });
+
   push({ type: "heading_2", text: "How did you find us?" });
   push({
     type: "bulleted_list_item",
@@ -170,6 +190,9 @@ export function filingAnswers(
     referralSource: intake.referralSource,
     courtDocPaths: intake.courtDocs,
     governmentIdPath: intake.governmentId,
+    veteran: intake.veteran,
+    dd214Path: intake.dd214,
+    veteranRefundCents: veteranRefundDueCents(intake.serviceType, intake.veteran),
     signDate: intake.signDate,
     agreedToTerms: true,
     acknowledged: true,

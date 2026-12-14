@@ -7,7 +7,10 @@ import LegalDisclosure from "../components/legal-disclosure";
 import {
   CALIFORNIA,
   FLAG_LABELS,
+  VETERAN_REFUND_NOTE,
+  formatUsdFromCents,
   serviceByType,
+  veteranRefundCents,
   type FlagKey,
 } from "../../lib/catalog";
 import { YES_NO_QUESTIONS } from "../../lib/intake-options";
@@ -187,11 +190,24 @@ function CheckoutPageInner() {
             />
             <ReviewRow label="Waiver Available" value={CALIFORNIA.waiverAvailable ? "Yes" : "No"} />
             <ReviewRow label="Service Fee" value={`$${serviceFee.toFixed(2)}`} />
+            <ReviewRow label="U.S. military veteran" value={yesNoText(data.veteran)} />
+            {data.veteran === "yes" ? (
+              <ReviewRow
+                label="Refund after DD214 verification"
+                value={formatUsdFromCents(veteranRefundCents(serviceFee))}
+              />
+            ) : null}
           </dl>
           <div className="mt-3 grid grid-cols-1 border-t pt-3 text-sm sm:grid-cols-[minmax(0,220px)_1fr] sm:gap-x-6">
             <div className="font-semibold text-gray-700">Service Fee Due Now</div>
             <div className="font-semibold text-gray-900">${serviceFee.toFixed(2)}</div>
           </div>
+          <p className="mt-3 text-sm text-gray-600">
+            {VETERAN_REFUND_NOTE}
+            {serviceFee > 0
+              ? ` On this service, that refund is ${formatUsdFromCents(veteranRefundCents(serviceFee))}.`
+              : ""}
+          </p>
         </section>
 
         <section className="mb-8">
@@ -262,6 +278,16 @@ function CheckoutPageInner() {
             <ReviewRow
               label="Government-Issued ID"
               value={data.governmentId ? fileName(data.governmentId) : "None uploaded"}
+            />
+            <ReviewRow
+              label="DD214"
+              value={
+                data.veteran === "yes"
+                  ? data.dd214
+                    ? fileName(data.dd214)
+                    : "None uploaded"
+                  : "Not requested"
+              }
             />
             <ReviewRow label="How did you hear about My-Clean-Slate?" value={shown(data.referralSource)} />
             <ReviewRow label="Date" value={data.signDate} />

@@ -6,6 +6,8 @@ import { deleteBlobWithRetry } from "../../../lib/blob-delete";
 import Stripe from "stripe";
 import { CALIFORNIA, serviceByType } from "../../../lib/catalog";
 import {
+  VETERAN_DISCOUNT_PROPERTY,
+  checkboxIfPresent,
   notionSchemaProperties,
   screenEligibility,
   screeningBlocks,
@@ -225,16 +227,21 @@ function pageBlocks(
  * a rejected select option, or any other Notion error is logged and ignored.
  * The page body already contains the same suggestion.
  */
-async function saveSuggestedScreening(
+async function saveStaffProperties(
   pageId: string,
-  screening: ScreeningResult
+  screening: ScreeningResult | null,
+  veteranRequested: boolean
 ): Promise<void> {
   const dataSourceId = process.env.NOTION_DATA_SOURCE_ID;
   if (!dataSourceId) return;
   try {
     const notion = getNotion();
     const source = await notion.dataSources.retrieve({ data_source_id: dataSourceId });
-    const properties = screeningNotionProperties(notionSchemaProperties(source), screening);
+    const schema = notionSchemaProperties(source);
+    const properties = {
+      ...(screening ? screeningNotionProperties(schema, screening) : {}),
+      ...checkboxIfPresent(schema, VETERAN_DISCOUNT_PROPERTY, veteranRequested),
+    };
     const entries = Object.entries(properties);
     if (entries.length === 0) return;
     try {
@@ -324,6 +331,7 @@ async function createCheckout(intake: ValidIntake): Promise<CheckoutResult> {
   const uploads = [
     ...intake.courtDocs,
     ...(intake.governmentId ? [intake.governmentId] : []),
+    ...(intake.dd214 ? [intake.dd214] : []),
   ];
   for (const pathname of uploads) {
     const problem = await storedFileProblem(pathname);
@@ -410,7 +418,7 @@ async function createCheckout(intake: ValidIntake): Promise<CheckoutResult> {
     savedIntakes.set(key, { recordId, expires: Date.now() + 15 * 60 * 1000 });
   }
 
-  if (screening) await saveSuggestedScreening(recordId, screening);
+  await saveStaffProperties(recordId, screening, intake.veteran === "yes");
   await syncToFilingEngine({ recordId, intake, signaturePath, screening });
   return openStripeSession(intake, service.fee, recordId);
 }
@@ -434,6 +442,7 @@ async function openStripeSession(
           price_data: {
             currency: "usd",
             product_data: { name: `${intake.serviceType} Service Fee` },
+            // Full service fee. A verified DD214 is refunded later, not discounted here.
             unit_amount: fee * 100,
           },
           quantity: 1,

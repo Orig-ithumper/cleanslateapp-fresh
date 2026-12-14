@@ -50,6 +50,8 @@ export const NOTION_ELIGIBILITY_PROPERTIES = {
   needsAttorneyReview: "Needs Attorney Review",
 } as const;
 
+export const VETERAN_DISCOUNT_PROPERTY = "Veteran Discount Requested";
+
 export type YesNoAnswer = "" | "yes" | "no";
 
 export type ScreeningInput = {
@@ -650,4 +652,14 @@ export function screeningNotionProperties(
     };
   }
   return properties;
+}
+
+/** A checkbox column is set only when that exact property already exists. */
+export function checkboxIfPresent(
+  schema: Record<string, unknown> | null | undefined,
+  name: string,
+  checked: boolean
+): Record<string, NotionPropertyUpdate> {
+  if (!schema || propertyType(schema[name]) !== "checkbox") return {};
+  return { [name]: { checkbox: checked } };
 }

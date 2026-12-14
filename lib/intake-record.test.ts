@@ -59,6 +59,10 @@ test("Notion body is readable and does not contain the SSN", () => {
   assert.match(text, /Agreed to the terms and conditions: Yes/);
   assert.match(text, /not a law firm/);
   assert.match(text, /Sex offense/);
+  assert.match(text, /Veteran discount/);
+  assert.match(text, /U\.S\. military veteran: Not answered/);
+  assert.match(text, /DD214 uploaded: No/);
+  assert.match(text, /Refund due after DD214 verification: \$0\.00/);
 });
 
 test("filing answers include the new fields and the SSN only for the backend", () => {
@@ -104,4 +108,25 @@ test("filing answers can carry the staff screening suggestion", () => {
     "The record type needs a person to look at it.",
   ]);
   assert.equal(answers.ssn4, "9876");
+});
+
+test("a verified-later veteran refund is recorded without changing the fee", () => {
+  const intake = accepted();
+  const veteran = {
+    ...intake,
+    veteran: "yes" as const,
+    dd214: "intake-uploads/11111111-1111-4111-8111-111111111111/dd214/DD214.pdf",
+  };
+  const blocks = JSON.stringify(intakeBlocks(veteran, "signatures/ada-abc.png"));
+  assert.match(blocks, /U\.S\. military veteran: Yes/);
+  assert.match(blocks, /DD214 uploaded: Yes/);
+  assert.match(blocks, /DD214 file: intake-uploads\/11111111-1111-4111-8111-111111111111\/dd214\/DD214.pdf/);
+  assert.match(blocks, /Refund due after DD214 verification: \$19\.90/);
+  const answers = filingAnswers(veteran, {
+    notionRecordId: "page-1",
+    signaturePath: "signatures/ada-abc.png",
+  });
+  assert.equal(answers.veteran, "yes");
+  assert.equal(answers.veteranRefundCents, 1990);
+  assert.equal(answers.serviceType, "Record Sealing");
 });

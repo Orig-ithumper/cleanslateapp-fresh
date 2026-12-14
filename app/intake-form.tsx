@@ -19,6 +19,9 @@ import {
   FLAG_KEYS,
   FLAG_LABELS,
   SERVICES,
+  VETERAN_REFUND_NOTE,
+  formatUsdFromCents,
+  veteranRefundCents,
   type FlagKey,
 } from "../lib/catalog";
 import {
@@ -115,6 +118,8 @@ type DraftSnapshot = {
   additionalCases: DraftCase[];
   courtDocs: StoredFile[];
   governmentId: StoredFile | null;
+  veteran: YesNo;
+  dd214: StoredFile | null;
   referralSource: string;
   agreedToTerms: boolean;
   acknowledged: boolean;
@@ -160,16 +165,8 @@ function readDraft(): DraftSnapshot | null {
           return [{ pathname: file.pathname.slice(0, 300), name: file.name.slice(0, 180) }];
         })
       : [];
-    const idFile =
-      data.governmentId &&
-      typeof data.governmentId === "object" &&
-      typeof data.governmentId.pathname === "string" &&
-      typeof data.governmentId.name === "string"
-        ? {
-            pathname: data.governmentId.pathname.slice(0, 300),
-            name: data.governmentId.name.slice(0, 180),
-          }
-        : null;
+    const idFile = readStoredFile(data.governmentId);
+    const dd214File = readStoredFile(data.dd214);
     const flags = {} as Record<FlagKey, boolean>;
     for (const key of FLAG_KEYS) {
       flags[key] = Boolean(data.flags && data.flags[key]);
@@ -205,6 +202,8 @@ function readDraft(): DraftSnapshot | null {
       additionalCases: cases,
       courtDocs: files,
       governmentId: idFile,
+      veteran: asYesNo(data.veteran),
+      dd214: dd214File,
       referralSource: asText(data.referralSource, 40),
       agreedToTerms: data.agreedToTerms === true,
       acknowledged: data.acknowledged === true,
@@ -220,12 +219,20 @@ function readDraft(): DraftSnapshot | null {
   }
 }
 
+function readStoredFile(value: unknown): StoredFile | null {
+  if (!value || typeof value !== "object") return null;
+  const file = value as Partial<StoredFile>;
+  if (typeof file.pathname !== "string" || typeof file.name !== "string") return null;
+  return { pathname: file.pathname.slice(0, 300), name: file.name.slice(0, 180) };
+}
+
 function uploadFailureMessage(err: unknown): string {
   if (err instanceof Error) {
     if (
       err.message.startsWith("That file") ||
       err.message.startsWith("Use a PDF") ||
       err.message.startsWith("Each file") ||
+      err.message.startsWith("Only one") ||
       err.message.includes("not stored privately")
     ) {
       return err.message;
@@ -332,6 +339,7 @@ export default function DynamicIntakeForm() {
   const submissionId = useRef<string | null>(null);
   const courtDocsRef = useRef<StoredFile[]>([]);
   const governmentIdRef = useRef<StoredFile | null>(null);
+  const dd214Ref = useRef<StoredFile | null>(null);
   const uploadChain = useRef(Promise.resolve());
 
   const [step, setStep] = useState(0);
@@ -358,6 +366,8 @@ export default function DynamicIntakeForm() {
   const [additionalCases, setAdditionalCases] = useState<DraftCase[]>([]);
   const [courtDocs, setCourtDocs] = useState<StoredFile[]>([]);
   const [governmentId, setGovernmentId] = useState<StoredFile | null>(null);
+  const [veteran, setVeteran] = useState<YesNo>("");
+  const [dd214, setDd214] = useState<StoredFile | null>(null);
   const [uploading, setUploading] = useState(0);
   const [uploadError, setUploadError] = useState<string | null>(null);
   const [referralSource, setReferralSource] = useState("");
@@ -414,6 +424,8 @@ export default function DynamicIntakeForm() {
       setAdditionalCases(stored.additionalCases);
       setCourtDocs(stored.courtDocs);
       setGovernmentId(stored.governmentId);
+      setVeteran(stored.veteran);
+      setDd214(stored.dd214);
       setReferralSource(stored.referralSource);
       setAgreedToTerms(stored.agreedToTerms);
       setAcknowledged(stored.acknowledged);
@@ -450,6 +462,8 @@ export default function DynamicIntakeForm() {
       additionalCases,
       courtDocs,
       governmentId,
+      veteran,
+      dd214,
       referralSource,
       agreedToTerms,
       acknowledged,
@@ -483,6 +497,8 @@ export default function DynamicIntakeForm() {
     additionalCases,
     courtDocs,
     governmentId,
+    veteran,
+    dd214,
     referralSource,
     agreedToTerms,
     acknowledged,
@@ -493,7 +509,8 @@ export default function DynamicIntakeForm() {
   useEffect(() => {
     courtDocsRef.current = courtDocs;
     governmentIdRef.current = governmentId;
-  }, [courtDocs, governmentId]);
+    dd214Ref.current = dd214;
+  }, [courtDocs, governmentId, dd214]);
 
   useEffect(() => {
     panelRef.current?.focus();
@@ -561,6 +578,8 @@ export default function DynamicIntakeForm() {
           : [],
       courtDocs: courtDocs.map((file) => file.pathname),
       governmentId: governmentId?.pathname ?? null,
+      veteran,
+      dd214: veteran === "yes" ? dd214?.pathname ?? null : null,
       referralSource,
       agreedToTerms,
       acknowledged,
@@ -656,9 +675,12 @@ export default function DynamicIntakeForm() {
         const next = courtDocsRef.current.filter((file) => file.pathname !== pathname);
         courtDocsRef.current = next;
         setCourtDocs(next);
-      } else if (governmentIdRef.current?.pathname === pathname) {
+      } else if (kind === "id" && governmentIdRef.current?.pathname === pathname) {
         governmentIdRef.current = null;
         setGovernmentId(null);
+      } else if (kind === "dd214" && dd214Ref.current?.pathname === pathname) {
+        dd214Ref.current = null;
+        setDd214(null);
       }
     } finally {
       setUploading((count) => count - 1);
@@ -676,10 +698,11 @@ export default function DynamicIntakeForm() {
       const next = { ...current };
       delete next.courtDocs;
       delete next.governmentId;
+      delete next.dd214;
       return next;
     });
 
-    if (kind === "id") {
+    if (kind === "id" || kind === "dd214") {
       const file = list[0];
       const problem = clientUploadError(file);
       if (problem) {
@@ -688,14 +711,23 @@ export default function DynamicIntakeForm() {
       }
       setUploading((count) => count + 1);
       try {
-        const stored = await storePrivateFile(file, "id", ensureSubmissionId());
-        const previous = governmentIdRef.current;
-        governmentIdRef.current = stored;
-        setGovernmentId(stored);
+        const stored = await storePrivateFile(file, kind, ensureSubmissionId());
+        const previous = kind === "id" ? governmentIdRef.current : dd214Ref.current;
+        if (kind === "id") {
+          governmentIdRef.current = stored;
+          setGovernmentId(stored);
+        } else {
+          dd214Ref.current = stored;
+          setDd214(stored);
+        }
         if (previous && previous.pathname !== stored.pathname) {
           const removed = await discardStoredFile(previous.pathname);
           if (!removed) {
-            setUploadError("We couldn't remove the previous ID. Please try again.");
+            setUploadError(
+              kind === "id"
+                ? "We couldn't remove the previous ID. Please try again."
+                : "We couldn't remove the previous DD214. Please try again."
+            );
           }
         }
       } catch (err) {
@@ -902,6 +934,10 @@ export default function DynamicIntakeForm() {
                       </p>
                       <p className="mt-1 border-t border-indigo-200 pt-1 font-semibold text-indigo-700">
                         Service Fee Due Now: ${selectedService.fee}
+                      </p>
+                      <p className="text-sm text-gray-700">
+                        {VETERAN_REFUND_NOTE} On this service, that refund is{" "}
+                        {formatUsdFromCents(veteranRefundCents(selectedService.fee))}.
                       </p>
                     </div>
                   )}
@@ -1282,6 +1318,55 @@ export default function DynamicIntakeForm() {
                   files={governmentId ? [governmentId] : []}
                   onRemove={(pathname) => void removeStoredFile(pathname, "id")}
                 />
+                <fieldset id="veteran" className="space-y-3">
+                  <legend className="text-sm font-medium text-gray-800">
+                    I am a U.S. military veteran{" "}
+                    <span className="text-xs font-normal text-gray-500">(optional)</span>
+                  </legend>
+                  <div className="flex gap-4 text-sm text-gray-800">
+                    {(["yes", "no"] as const).map((value) => (
+                      <label key={value} className="flex items-center gap-2">
+                        <input
+                          type="radio"
+                          name="veteran"
+                          value={value}
+                          checked={veteran === value}
+                          onChange={() => {
+                            setVeteran(value);
+                            setErrors((current) => {
+                              const next = { ...current };
+                              delete next.veteran;
+                              return next;
+                            });
+                          }}
+                        />
+                        {value === "yes" ? "Yes" : "No"}
+                      </label>
+                    ))}
+                  </div>
+                  <FieldError id="veteran-error" message={errors.veteran} />
+                  {veteran === "yes" && (
+                    <div className="space-y-3">
+                      <p className="text-sm text-gray-700">{VETERAN_REFUND_NOTE}</p>
+                      <UploadZone
+                        id="dd214"
+                        title="DD214"
+                        optional
+                        hint="Drag & drop file or click to browse"
+                        detail="Single file - PDF, JPG, PNG, DOCX - Max 25MB"
+                        multiple={false}
+                        dragging={dragKind === "dd214"}
+                        onDrag={(active) => setDragKind(active ? "dd214" : null)}
+                        onPick={(files) => void acceptFiles(files, "dd214")}
+                        error={errors.dd214}
+                      />
+                      <FileList
+                        files={dd214 ? [dd214] : []}
+                        onRemove={(pathname) => void removeStoredFile(pathname, "dd214")}
+                      />
+                    </div>
+                  )}
+                </fieldset>
                 {uploading > 0 && (
                   <p className="text-sm text-gray-600" role="status">
                     Uploading…

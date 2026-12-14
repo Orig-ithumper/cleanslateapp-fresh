@@ -4,6 +4,8 @@ import {
   ELIGIBILITY_STATUSES,
   NOTION_ELIGIBILITY_PROPERTIES,
   PATHWAYS,
+  VETERAN_DISCOUNT_PROPERTY,
+  checkboxIfPresent,
   notionSchemaProperties,
   screenEligibility,
   screeningBlocks,
@@ -382,4 +384,23 @@ test("Notion columns are filled only when they exist and can hold the value", ()
   assert.equal(fromSource?.["Eligibility Status"] != null, true);
   assert.equal(notionSchemaProperties({}), null);
   assert.equal(notionSchemaProperties(null), null);
+
+  const veteranOn = checkboxIfPresent(
+    { "Veteran Discount Requested": { type: "checkbox", checkbox: {} } },
+    VETERAN_DISCOUNT_PROPERTY,
+    true
+  );
+  assert.deepEqual(veteranOn, { "Veteran Discount Requested": { checkbox: true } });
+  assert.deepEqual(
+    checkboxIfPresent({}, VETERAN_DISCOUNT_PROPERTY, true),
+    {}
+  );
+  assert.deepEqual(
+    checkboxIfPresent(
+      { "Veteran Discount Requested": { type: "rich_text" } },
+      VETERAN_DISCOUNT_PROPERTY,
+      true
+    ),
+    {}
+  );
 });

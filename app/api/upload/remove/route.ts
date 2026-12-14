@@ -19,10 +19,11 @@ function json(req: NextRequest, body: Record<string, unknown>, status: number) {
 }
 
 function ownedUpload(pathname: string): { submissionId: string; kind: UploadKind } | null {
-  const match = /^intake-uploads\/([0-9a-f-]{36})\/(court|id)\//i.exec(pathname);
+  const match = /^intake-uploads\/([0-9a-f-]{36})\/(court|id|dd214)\//i.exec(pathname);
   if (!match) return null;
   const submissionId = match[1];
-  const kind = match[2].toLowerCase() === "id" ? "id" : "court";
+  const folder = match[2].toLowerCase();
+  const kind: UploadKind = folder === "id" ? "id" : folder === "dd214" ? "dd214" : "court";
   if (!isStoredIntakePath(pathname, submissionId, kind)) return null;
   return { submissionId, kind };
 }

@@ -9,9 +9,9 @@ import {
   MAX_UPLOAD_BYTES,
   contentTypeForExtension,
   extensionOf,
+  isUploadKind,
   requestedUploadPathError,
   uploadUrlIsPublic,
-  type UploadKind,
 } from "../../../lib/uploads";
 
 export const runtime = "nodejs";
@@ -35,8 +35,8 @@ function uploadQuotaError(clientPayload: string | null): string | null {
   try {
     const parsed = JSON.parse(clientPayload) as { submissionId?: unknown; kind?: unknown };
     if (typeof parsed.submissionId !== "string") return "Upload path was rejected.";
-    if (parsed.kind !== "court" && parsed.kind !== "id") return "Upload path was rejected.";
-    return reserveUploadSlot(parsed.submissionId, parsed.kind as UploadKind);
+    if (!isUploadKind(parsed.kind)) return "Upload path was rejected.";
+    return reserveUploadSlot(parsed.submissionId, parsed.kind);
   } catch {
     return "Upload path was rejected.";
   }
@@ -119,7 +119,8 @@ export async function POST(req: NextRequest) {
       message === "Upload path was rejected." ||
       message === "That file was not stored privately." ||
       message.startsWith("You can upload") ||
-      message.startsWith("Only one government")
+      message.startsWith("Only one government") ||
+      message.startsWith("Only one DD214")
         ? message
         : "Upload was rejected.";
     return json(req, { error: safe }, 400);

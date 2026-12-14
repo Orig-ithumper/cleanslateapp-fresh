@@ -27,7 +27,11 @@ const REQUESTED_NAME =
 const STORED_NAME =
   /^[A-Za-z0-9][A-Za-z0-9._-]{0,180}\.(pdf|jpg|jpeg|png|docx)$/i;
 
-export type UploadKind = "court" | "id";
+export type UploadKind = "court" | "id" | "dd214";
+
+export function isUploadKind(value: unknown): value is UploadKind {
+  return value === "court" || value === "id" || value === "dd214";
+}
 
 export function extensionOf(name: string): string {
   const match = /\.([A-Za-z0-9]+)$/.exec(name.trim());
@@ -98,7 +102,7 @@ export function requestedUploadPathError(
   }
   const record = parsed as Record<string, unknown>;
   const submissionId = typeof record.submissionId === "string" ? record.submissionId : "";
-  const kind = record.kind === "court" || record.kind === "id" ? record.kind : null;
+  const kind = isUploadKind(record.kind) ? record.kind : null;
   if (!UUID.test(submissionId) || !kind) return "Upload path was rejected.";
   const prefix = `intake-uploads/${submissionId}/${kind}/`;
   if (!pathname.startsWith(prefix) || pathname.includes("\\") || pathname.includes("..")) {
