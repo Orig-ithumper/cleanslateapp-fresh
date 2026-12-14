@@ -243,14 +243,15 @@ function baseRoute(input: Normalized): BaseRoute {
   }
 
   if (recordType === INFRACTION) {
-    // The guide's infraction row is "no probation imposed". Answering that
-    // probation was completed means probation was imposed, so 1203.4 is the
-    // closer statute and it does not auto-route.
-    if (probationDone && offSupervision) {
+    // The guide's infraction row is "no probation imposed". Completed
+    // probation means probation was imposed, so 1203.4 is the closer statute
+    // whether or not they also answered the supervision question.
+    if (probationDone) {
       return route({
         pathway: PATHWAYS.dismissalReview,
         family: "1203.4",
         disposition: "attorney",
+        onProbationBlocksRelief: onSupervision,
         reasons: [
           "The record is an infraction and they completed probation. The auto-route for infractions is only when probation was not imposed. Penal Code 1203.4, form CR-180, is the closer fit and needs attorney review.",
         ],
@@ -258,14 +259,12 @@ function baseRoute(input: Normalized): BaseRoute {
     }
     if (onSupervision) {
       return route({
-        pathway: probationDone ? PATHWAYS.dismissalAuto : PATHWAYS.infractionAuto,
-        family: probationDone ? "1203.4" : "1203.4a",
+        pathway: PATHWAYS.infractionAuto,
+        family: "1203.4a",
         disposition: "auto",
         onProbationBlocksRelief: true,
         reasons: [
-          probationDone
-            ? "The record is an infraction, so a dismissal would use Penal Code 1203.4, form CR-180."
-            : "The record is an infraction, so the usual petition is Penal Code 1203.4a, form CR-180.",
+          "The record is an infraction, so the usual petition is Penal Code 1203.4a, form CR-180.",
         ],
       });
     }
@@ -382,7 +381,19 @@ function baseRoute(input: Normalized): BaseRoute {
 }
 
 function serviceMismatchReason(input: Normalized, family: Family): string | null {
-  if (!input.serviceType || family === "none") return null;
+  if (!input.serviceType) return null;
+  const looksLikeConviction =
+    input.recordType === MISDEMEANOR ||
+    input.recordType === FELONY ||
+    input.recordType === INFRACTION;
+  // Probation can be too unclear to pick a statute. Record Sealing on a
+  // conviction is still a mismatch staff need to see.
+  if (family === "none") {
+    if (input.serviceType === RECORD_SEALING && looksLikeConviction) {
+      return "They chose Record Sealing. On this form that service is for an arrest that did not end in a conviction, while this record looks like a conviction. An attorney should confirm which petition fits.";
+    }
+    return null;
+  }
   const expected: ServiceType | null =
     family === "17b"
       ? FELONY_REDUCTION
@@ -416,10 +427,10 @@ function additionalCaseNotes(cases: readonly { recordType: string }[]): {
   for (const item of cases) {
     if (item.recordType === FELONY) felony = true;
     else if (
-      item.recordType &&
-      item.recordType !== MISDEMEANOR &&
-      item.recordType !== INFRACTION &&
-      item.recordType !== ARREST_ONLY
+      !item.recordType ||
+      (item.recordType !== MISDEMEANOR &&
+        item.recordType !== INFRACTION &&
+        item.recordType !== ARREST_ONLY)
     ) {
       unclear = true;
     }
@@ -432,7 +443,7 @@ function additionalCaseNotes(cases: readonly { recordType: string }[]): {
   }
   if (unclear) {
     reasons.push(
-      "An additional case is not a standard misdemeanor, infraction, or arrest. That part needs manual review."
+      "An additional case has no record type, or a type that is not a standard misdemeanor, infraction, or arrest. That part needs manual review."
     );
     floor = "Needs manual review";
   }

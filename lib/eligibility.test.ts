@@ -199,6 +199,13 @@ test("multi-case clients stay on their pathway and are flagged for review", () =
   });
   assert.equal(extraUnclear.status, "Needs manual review");
 
+  const extraBlankType = screen({
+    multipleCases: "yes",
+    additionalCases: [{ recordType: "" }],
+  });
+  assert.equal(extraBlankType.status, "Needs manual review");
+  assert.match(extraBlankType.reasons.join(" "), /no record type/);
+
   const blockedAndMulti = screen({
     multipleCases: "yes",
     additionalCases: [{ recordType: "Misdemeanor" }],
@@ -272,6 +279,32 @@ test("services that are not a clean table match are not treated as eligible", ()
   });
   assert.equal(infractionWithProbation.pathway, PATHWAYS.dismissalReview);
   assert.equal(infractionWithProbation.status, "Needs attorney review");
+
+  const infractionProbationBlankSupervision = screen({
+    recordType: "Infraction",
+    probationCompleted: "yes",
+    currentlyOnProbation: "",
+  });
+  assert.equal(infractionProbationBlankSupervision.pathway, PATHWAYS.dismissalReview);
+  assert.equal(infractionProbationBlankSupervision.status, "Needs attorney review");
+
+  const infractionProbationStillSupervised = screen({
+    recordType: "Infraction",
+    probationCompleted: "yes",
+    currentlyOnProbation: "yes",
+  });
+  assert.equal(infractionProbationStillSupervised.pathway, PATHWAYS.dismissalReview);
+  assert.equal(infractionProbationStillSupervised.status, "Likely not eligible");
+
+  const sealingUnclearProbation = screen({
+    recordType: "Misdemeanor",
+    serviceType: "Record Sealing",
+    probationCompleted: "no",
+    currentlyOnProbation: "no",
+  });
+  assert.equal(sealingUnclearProbation.status, "Needs manual review");
+  assert.equal(sealingUnclearProbation.needsAttorneyReview, true);
+  assert.match(sealingUnclearProbation.reasons.join(" "), /Record Sealing/);
 });
 
 test("juvenile, blank, and unfinished probation answers are manual", () => {
