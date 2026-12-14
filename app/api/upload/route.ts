@@ -7,7 +7,7 @@ import {
 } from "@vercel/blob/client";
 import { del } from "@vercel/blob";
 import { NextRequest, NextResponse } from "next/server";
-import { blobClientUploadMode, blobStoreConfigured } from "../../../lib/blob-auth";
+import { blobClientUploadMode, missingBlobConfigNames } from "../../../lib/blob-auth";
 import { deleteBlobWithRetry } from "../../../lib/blob-delete";
 import { browserCorsHeaders, isAllowedBrowserOrigin } from "../../../lib/origin";
 import { clientAddress, createRateLimiter } from "../../../lib/rate-limit";
@@ -104,8 +104,11 @@ export async function POST(req: NextRequest) {
   }
 
   const mode = blobClientUploadMode();
-  if (!blobStoreConfigured() || !mode) {
-    console.error("[upload] Blob store is not configured");
+  if (!mode) {
+    const missing = missingBlobConfigNames();
+    console.error(
+      `[upload] Missing configuration: ${missing.join(", ") || "Blob credentials"}`
+    );
     return json(req, { error: "File upload is temporarily unavailable." }, 503);
   }
 
