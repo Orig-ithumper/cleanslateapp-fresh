@@ -1,6 +1,13 @@
-import { handleUpload, type HandleUploadBody } from "@vercel/blob/client";
+import { issueSignedToken } from "@vercel/blob";
+import {
+  handleUpload,
+  handleUploadPresigned,
+  type HandleUploadBody,
+  type HandleUploadPresignedBody,
+} from "@vercel/blob/client";
 import { del } from "@vercel/blob";
 import { NextRequest, NextResponse } from "next/server";
+import { blobClientUploadMode, blobStoreConfigured } from "../../../lib/blob-auth";
 import { deleteBlobWithRetry } from "../../../lib/blob-delete";
 import { browserCorsHeaders, isAllowedBrowserOrigin } from "../../../lib/origin";
 import { clientAddress, createRateLimiter } from "../../../lib/rate-limit";
@@ -49,19 +56,45 @@ export function OPTIONS(req: NextRequest) {
   return new NextResponse(null, { status: 204, headers: browserCorsHeaders(req) });
 }
 
+function uploadEventType(body: unknown): string {
+  if (!body || typeof body !== "object" || !("type" in body)) return "";
+  const type = (body as { type?: unknown }).type;
+  return typeof type === "string" ? type : "";
+}
+
+async function rejectPublicUpload(blob: { url: string; pathname: string }): Promise<void> {
+  if (!uploadUrlIsPublic(blob.url)) return;
+  const removed = await deleteBlobWithRetry(blob.pathname, (target) => del(target));
+  if (!removed) {
+    console.error("[upload] Public upload is still stored:", blob.pathname);
+  }
+  throw new Error("That file was not stored privately.");
+}
+
+async function authorizeClientUpload(pathname: string, clientPayload: string | null): Promise<string> {
+  const problem = requestedUploadPathError(pathname, clientPayload);
+  if (problem) throw new Error(problem);
+  const contentType = contentTypeForExtension(extensionOf(pathname));
+  if (!contentType) throw new Error("Use a PDF, JPG, PNG, or DOCX file.");
+  const quota = uploadQuotaError(clientPayload);
+  if (quota) throw new Error(quota);
+  return contentType;
+}
+
 export async function POST(req: NextRequest) {
-  let body: HandleUploadBody;
+  let body: HandleUploadBody | HandleUploadPresignedBody;
   try {
-    body = (await req.json()) as HandleUploadBody;
+    body = (await req.json()) as HandleUploadBody | HandleUploadPresignedBody;
   } catch {
     return json(req, { error: "Invalid JSON body" }, 400);
   }
 
-  if (!body || typeof body !== "object" || !("type" in body)) {
+  const type = uploadEventType(body);
+  if (!type) {
     return json(req, { error: "Invalid upload request." }, 400);
   }
 
-  if (body.type === "blob.generate-client-token") {
+  if (type === "blob.generate-client-token" || type === "blob.generate-presigned-url") {
     if (!isAllowedBrowserOrigin(req)) {
       return json(req, { error: "This origin is not allowed." }, 403);
     }
@@ -70,42 +103,65 @@ export async function POST(req: NextRequest) {
     }
   }
 
-  if (!process.env.BLOB_READ_WRITE_TOKEN) {
-    console.error("[upload] BLOB_READ_WRITE_TOKEN is not configured");
+  const mode = blobClientUploadMode();
+  if (!blobStoreConfigured() || !mode) {
+    console.error("[upload] Blob store is not configured");
+    return json(req, { error: "File upload is temporarily unavailable." }, 503);
+  }
+
+  const usePresigned = type === "blob.generate-presigned-url" || (type === "blob.upload-completed" && mode === "presigned");
+  if (usePresigned && !process.env.BLOB_WEBHOOK_PUBLIC_KEY?.trim()) {
+    console.error("[upload] BLOB_WEBHOOK_PUBLIC_KEY is not configured");
     return json(req, { error: "File upload is temporarily unavailable." }, 503);
   }
 
   try {
-    const result = await handleUpload({
-      body,
-      request: req,
-      onBeforeGenerateToken: async (pathname, clientPayload) => {
-        const problem = requestedUploadPathError(pathname, clientPayload);
-        if (problem) throw new Error(problem);
-        const contentType = contentTypeForExtension(extensionOf(pathname));
-        if (!contentType) throw new Error("Use a PDF, JPG, PNG, or DOCX file.");
-        const quota = uploadQuotaError(clientPayload);
-        if (quota) throw new Error(quota);
-        return {
-          // The Blob client token signs these fields. access is included so a
-          // caller cannot ask this token to store a public file.
-          access: "private" as const,
-          allowedContentTypes: [contentType],
-          maximumSizeInBytes: MAX_UPLOAD_BYTES,
-          addRandomSuffix: true,
-          allowOverwrite: false,
-          tokenPayload: clientPayload,
-        };
-      },
-      onUploadCompleted: async ({ blob }) => {
-        if (!uploadUrlIsPublic(blob.url)) return;
-        const removed = await deleteBlobWithRetry(blob.pathname, (target) => del(target));
-        if (!removed) {
-          console.error("[upload] Public upload is still stored:", blob.pathname);
-        }
-        throw new Error("That file was not stored privately.");
-      },
-    });
+    const result = usePresigned
+      ? await handleUploadPresigned({
+          body: body as HandleUploadPresignedBody,
+          request: req,
+          getSignedToken: async (pathname, clientPayload) => {
+            const contentType = await authorizeClientUpload(pathname, clientPayload);
+            return {
+              token: await issueSignedToken({
+                pathname,
+                operations: ["put"],
+                allowedContentTypes: [contentType],
+                maximumSizeInBytes: MAX_UPLOAD_BYTES,
+              }),
+              urlOptions: {
+                allowedContentTypes: [contentType],
+                maximumSizeInBytes: MAX_UPLOAD_BYTES,
+                addRandomSuffix: true,
+                allowOverwrite: false,
+                tokenPayload: clientPayload,
+              },
+            };
+          },
+          onUploadCompleted: async ({ blob }) => {
+            await rejectPublicUpload(blob);
+          },
+        })
+      : await handleUpload({
+          body: body as HandleUploadBody,
+          request: req,
+          onBeforeGenerateToken: async (pathname, clientPayload) => {
+            const contentType = await authorizeClientUpload(pathname, clientPayload);
+            return {
+              // The client token signs these fields so the browser cannot
+              // store a public file.
+              access: "private" as const,
+              allowedContentTypes: [contentType],
+              maximumSizeInBytes: MAX_UPLOAD_BYTES,
+              addRandomSuffix: true,
+              allowOverwrite: false,
+              tokenPayload: clientPayload,
+            };
+          },
+          onUploadCompleted: async ({ blob }) => {
+            await rejectPublicUpload(blob);
+          },
+        });
     return NextResponse.json(result, {
       headers: {
         "Cache-Control": "no-store",

@@ -2,6 +2,7 @@ import { createHash, randomUUID } from "node:crypto";
 import { NextRequest, NextResponse } from "next/server";
 import { Client } from "@notionhq/client";
 import { del, head, put } from "@vercel/blob";
+import { blobStoreConfigured } from "../../../lib/blob-auth";
 import { deleteBlobWithRetry } from "../../../lib/blob-delete";
 import Stripe from "stripe";
 import { CALIFORNIA, serviceByType } from "../../../lib/catalog";
@@ -331,7 +332,7 @@ async function createCheckout(intake: ValidIntake): Promise<CheckoutResult> {
     !process.env.NOTION_API_KEY ||
     !process.env.NOTION_DATA_SOURCE_ID ||
     !process.env.STRIPE_SECRET_KEY ||
-    !process.env.BLOB_READ_WRITE_TOKEN
+    !blobStoreConfigured()
   ) {
     console.error("[checkout] Missing Notion, Stripe, or Blob configuration");
     return {

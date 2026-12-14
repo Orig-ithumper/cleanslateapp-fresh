@@ -10,7 +10,7 @@ import {
 } from "react";
 import Link from "next/link";
 import { useRouter } from "next/navigation";
-import { upload } from "@vercel/blob/client";
+import { upload, uploadPresigned } from "@vercel/blob/client";
 import LegalDisclosure from "./components/legal-disclosure";
 import SignaturePad from "./components/SignaturePad";
 import {
@@ -244,7 +244,8 @@ function uploadFailureMessage(err: unknown): string {
 async function storePrivateFile(
   file: File,
   kind: UploadKind,
-  submissionId: string
+  submissionId: string,
+  blobUploadMode: "presigned" | "token"
 ): Promise<StoredFile> {
   const problem = clientUploadError(file);
   if (problem) throw new Error(problem);
@@ -252,7 +253,8 @@ async function storePrivateFile(
   const contentType = contentTypeForExtension(extensionOf(basename));
   if (!contentType) throw new Error("Use a PDF, JPG, PNG, or DOCX file.");
   const pathname = `intake-uploads/${submissionId}/${kind}/${basename}`;
-  const blob = await upload(pathname, file, {
+  const send = blobUploadMode === "presigned" ? uploadPresigned : upload;
+  const blob = await send(pathname, file, {
     access: "private",
     handleUploadUrl: "/api/upload",
     contentType,
@@ -332,7 +334,11 @@ function YesNoControl({
   );
 }
 
-export default function DynamicIntakeForm() {
+export default function DynamicIntakeForm({
+  blobUploadMode = "token",
+}: {
+  blobUploadMode?: "presigned" | "token";
+}) {
   const router = useRouter();
   const panelRef = useRef<HTMLDivElement>(null);
   const summaryRef = useRef<HTMLDivElement>(null);
@@ -711,7 +717,7 @@ export default function DynamicIntakeForm() {
       }
       setUploading((count) => count + 1);
       try {
-        const stored = await storePrivateFile(file, kind, ensureSubmissionId());
+        const stored = await storePrivateFile(file, kind, ensureSubmissionId(), blobUploadMode);
         const previous = kind === "id" ? governmentIdRef.current : dd214Ref.current;
         if (kind === "id") {
           governmentIdRef.current = stored;
@@ -755,7 +761,7 @@ export default function DynamicIntakeForm() {
       }
       setUploading((count) => count + 1);
       try {
-        const stored = await storePrivateFile(file, "court", ensureSubmissionId());
+        const stored = await storePrivateFile(file, "court", ensureSubmissionId(), blobUploadMode);
         const outcome = rememberCourtDoc(stored);
         if (outcome === "full") {
           const removed = await discardStoredFile(stored.pathname);

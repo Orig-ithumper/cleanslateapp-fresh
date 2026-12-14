@@ -1,5 +1,6 @@
 import { BlobNotFoundError, del, head } from "@vercel/blob";
 import { NextRequest, NextResponse } from "next/server";
+import { blobStoreConfigured } from "../../../../lib/blob-auth";
 import { deleteBlobWithRetry } from "../../../../lib/blob-delete";
 import { browserCorsHeaders, isAllowedBrowserOrigin } from "../../../../lib/origin";
 import { clientAddress, createRateLimiter } from "../../../../lib/rate-limit";
@@ -42,8 +43,8 @@ export async function POST(req: NextRequest) {
   if (!removeLimiter(clientAddress(req.headers))) {
     return json(req, { error: "Too many requests. Please wait and try again." }, 429);
   }
-  if (!process.env.BLOB_READ_WRITE_TOKEN) {
-    console.error("[upload] BLOB_READ_WRITE_TOKEN is not configured");
+  if (!blobStoreConfigured()) {
+    console.error("[upload] Blob store is not configured");
     return json(req, { error: "File removal is temporarily unavailable." }, 503);
   }
 
