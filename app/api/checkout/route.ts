@@ -15,6 +15,7 @@ import {
   screeningNotionProperties,
   type ScreeningResult,
 } from "../../../lib/eligibility";
+import { filingIntakeId } from "../../../lib/filing-intake-id";
 import { filingAnswers, intakeBlocks, type IntakeBlock } from "../../../lib/intake-record";
 import {
   decodeSignaturePng,
@@ -135,7 +136,7 @@ async function syncToFilingEngine(params: {
     screening,
   });
 
-  let intakeId: number | null = null;
+  let intakeId: string | number | null = null;
   try {
     const res = await fetchWithTimeout(`${baseUrl}/intake/`, {
       method: "POST",
@@ -155,12 +156,11 @@ async function syncToFilingEngine(params: {
       console.error(`[checkout] Filing engine /intake/ failed (${res.status})`);
       return;
     }
-    const created = (await res.json()) as { id?: number };
-    if (typeof created.id !== "number") {
+    intakeId = filingIntakeId(await res.json());
+    if (intakeId === null) {
       console.error("[checkout] Filing engine /intake/ response had no id");
       return;
     }
-    intakeId = created.id;
   } catch (err) {
     console.error(
       "[checkout] Filing engine /intake/ error:",
