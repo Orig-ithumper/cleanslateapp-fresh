@@ -1,0 +1,385 @@
+import assert from "node:assert/strict";
+import test from "node:test";
+import {
+  ELIGIBILITY_STATUSES,
+  NOTION_ELIGIBILITY_PROPERTIES,
+  PATHWAYS,
+  notionSchemaProperties,
+  screenEligibility,
+  screeningBlocks,
+  screeningNotionProperties,
+  type ScreeningInput,
+  type ScreeningResult,
+} from "./eligibility.ts";
+
+const NO_FLAGS = {
+  warrants: false,
+  pending: false,
+  priorExpungements: false,
+  federal: false,
+  sexOffense: false,
+  violentOffense: false,
+};
+
+function sample(overrides: Partial<ScreeningInput> = {}): ScreeningInput {
+  return {
+    recordType: "Misdemeanor",
+    serviceType: "Expungement",
+    probationCompleted: "yes",
+    outstandingFines: "no",
+    currentlyOnProbation: "no",
+    multipleCases: "no",
+    additionalCases: [],
+    ...overrides,
+    flags: { ...NO_FLAGS, ...overrides.flags },
+  };
+}
+
+function screen(overrides: Partial<ScreeningInput> = {}): ScreeningResult {
+  return screenEligibility(sample(overrides));
+}
+
+test("routing-guide rows map onto this form", () => {
+  const misdemeanor = screen();
+  assert.equal(misdemeanor.status, "Likely eligible");
+  assert.equal(misdemeanor.pathway, PATHWAYS.dismissalAuto);
+  assert.equal(misdemeanor.needsAttorneyReview, false);
+  assert.match(misdemeanor.reasons.join(" "), /1203\.4/);
+
+  const infraction = screen({
+    recordType: "Infraction",
+    probationCompleted: "no",
+    currentlyOnProbation: "no",
+  });
+  assert.equal(infraction.status, "Likely eligible");
+  assert.equal(infraction.pathway, PATHWAYS.infractionAuto);
+  assert.equal(infraction.needsAttorneyReview, false);
+
+  const infractionBlankProbation = screen({
+    recordType: "Infraction",
+    probationCompleted: "",
+    currentlyOnProbation: "no",
+  });
+  assert.equal(infractionBlankProbation.status, "Likely eligible");
+  assert.equal(infractionBlankProbation.pathway, PATHWAYS.infractionAuto);
+
+  const felony = screen({
+    recordType: "Felony",
+    probationCompleted: "yes",
+    currentlyOnProbation: "no",
+  });
+  assert.equal(felony.status, "Needs attorney review");
+  assert.equal(felony.pathway, PATHWAYS.dismissalReview);
+  assert.equal(felony.needsAttorneyReview, true);
+
+  const wobbler = screen({
+    recordType: "Felony",
+    serviceType: "Felony Reduction (17(b))",
+    probationCompleted: "yes",
+    currentlyOnProbation: "no",
+  });
+  assert.equal(wobbler.status, "Needs attorney review");
+  assert.equal(wobbler.pathway, PATHWAYS.wobblerReview);
+  assert.equal(wobbler.needsAttorneyReview, true);
+  assert.match(wobbler.reasons.join(" "), /17\(b\)/);
+
+  const arrest = screen({
+    recordType: "Arrest Only",
+    serviceType: "Record Sealing",
+    probationCompleted: "",
+    currentlyOnProbation: "no",
+  });
+  assert.equal(arrest.status, "Likely eligible");
+  assert.equal(arrest.pathway, PATHWAYS.arrestAuto);
+  assert.equal(arrest.needsAttorneyReview, false);
+
+  const other = screen({ recordType: "Other", probationCompleted: "", currentlyOnProbation: "" });
+  assert.equal(other.status, "Needs manual review");
+  assert.equal(other.pathway, PATHWAYS.manual);
+  assert.equal(other.needsAttorneyReview, true);
+});
+
+test("clear blockers are likely not eligible and still need a person to look", () => {
+  const onProbation = screen({
+    probationCompleted: "no",
+    currentlyOnProbation: "yes",
+  });
+  assert.equal(onProbation.status, "Likely not eligible");
+  assert.equal(onProbation.pathway, PATHWAYS.dismissalAuto);
+  assert.equal(onProbation.needsAttorneyReview, true);
+  assert.match(onProbation.reasons.join(" "), /Do not auto-route/);
+
+  const conflicting = screen({ probationCompleted: "yes", currentlyOnProbation: "yes" });
+  assert.equal(conflicting.status, "Likely not eligible");
+  assert.match(conflicting.reasons.join(" "), /which answer is right/);
+
+  const felonyOnProbation = screen({
+    recordType: "Felony",
+    probationCompleted: "yes",
+    currentlyOnProbation: "yes",
+  });
+  assert.equal(felonyOnProbation.status, "Likely not eligible");
+  assert.equal(felonyOnProbation.pathway, PATHWAYS.dismissalReview);
+
+  const infractionOnProbation = screen({
+    recordType: "Infraction",
+    probationCompleted: "no",
+    currentlyOnProbation: "yes",
+  });
+  assert.equal(infractionOnProbation.status, "Likely not eligible");
+  assert.equal(infractionOnProbation.pathway, PATHWAYS.infractionAuto);
+
+  const warrants = screen({ flags: { warrants: true } });
+  assert.equal(warrants.status, "Likely not eligible");
+  assert.match(warrants.reasons.join(" "), /warrant/);
+
+  const pending = screen({ flags: { pending: true } });
+  assert.equal(pending.status, "Likely not eligible");
+  assert.match(pending.reasons.join(" "), /pending case/);
+
+  const otherWithWarrant = screen({
+    recordType: "Other",
+    flags: { warrants: true },
+  });
+  assert.equal(otherWithWarrant.status, "Likely not eligible");
+  assert.equal(otherWithWarrant.pathway, PATHWAYS.manual);
+});
+
+test("softer flags and money questions go to attorney review, not a hard no", () => {
+  for (const flag of ["sexOffense", "violentOffense", "federal", "priorExpungements"] as const) {
+    const result = screen({ flags: { [flag]: true } });
+    assert.equal(result.status, "Needs attorney review", flag);
+    assert.equal(result.pathway, PATHWAYS.dismissalAuto, flag);
+    assert.equal(result.needsAttorneyReview, true, flag);
+    assert.notEqual(result.status, "Likely not eligible", flag);
+  }
+
+  const fines = screen({ outstandingFines: "yes" });
+  assert.equal(fines.status, "Needs attorney review");
+  assert.match(fines.reasons.join(" "), /restitution/);
+
+  const blankFines = screen({ outstandingFines: "" });
+  assert.equal(blankFines.status, "Likely eligible");
+  assert.equal(blankFines.needsAttorneyReview, false);
+});
+
+test("multi-case clients stay on their pathway and are flagged for review", () => {
+  const listed = screen({
+    multipleCases: "yes",
+    additionalCases: [{ recordType: "Misdemeanor" }],
+  });
+  assert.equal(listed.status, "Likely eligible");
+  assert.equal(listed.pathway, PATHWAYS.dismissalAuto);
+  assert.equal(listed.needsAttorneyReview, true);
+  assert.match(listed.reasons.join(" "), /2 cases/);
+
+  const saidYesOnly = screen({ multipleCases: "yes" });
+  assert.equal(saidYesOnly.needsAttorneyReview, true);
+  assert.equal(saidYesOnly.status, "Likely eligible");
+
+  const extraWithoutTheQuestion = screen({
+    multipleCases: "no",
+    additionalCases: [{ recordType: "Infraction" }, { recordType: "Arrest Only" }],
+  });
+  assert.equal(extraWithoutTheQuestion.needsAttorneyReview, true);
+  assert.match(extraWithoutTheQuestion.reasons.join(" "), /3 cases/);
+
+  const extraFelony = screen({
+    multipleCases: "yes",
+    additionalCases: [{ recordType: "Felony" }],
+  });
+  assert.equal(extraFelony.status, "Needs attorney review");
+  assert.equal(extraFelony.needsAttorneyReview, true);
+
+  const extraUnclear = screen({
+    multipleCases: "yes",
+    additionalCases: [{ recordType: "Juvenile" }],
+  });
+  assert.equal(extraUnclear.status, "Needs manual review");
+
+  const blockedAndMulti = screen({
+    multipleCases: "yes",
+    additionalCases: [{ recordType: "Misdemeanor" }],
+    flags: { pending: true },
+  });
+  assert.equal(blockedAndMulti.status, "Likely not eligible");
+  assert.equal(blockedAndMulti.needsAttorneyReview, true);
+});
+
+test("services that are not a clean table match are not treated as eligible", () => {
+  const reductionWhileOnProbation = screen({
+    recordType: "Felony",
+    serviceType: "Felony Reduction (17(b))",
+    probationCompleted: "no",
+    currentlyOnProbation: "yes",
+  });
+  assert.equal(reductionWhileOnProbation.status, "Needs attorney review");
+  assert.equal(reductionWhileOnProbation.pathway, PATHWAYS.wobblerReview);
+  assert.notEqual(reductionWhileOnProbation.status, "Likely not eligible");
+
+  const reductionNotAFelony = screen({
+    recordType: "Misdemeanor",
+    serviceType: "Felony Reduction (17(b))",
+  });
+  assert.equal(reductionNotAFelony.status, "Needs manual review");
+  assert.equal(reductionNotAFelony.pathway, PATHWAYS.manual);
+
+  const earlyTermination = screen({
+    serviceType: "Early Termination of Probation",
+    probationCompleted: "no",
+    currentlyOnProbation: "yes",
+  });
+  assert.equal(earlyTermination.status, "Needs manual review");
+  assert.equal(earlyTermination.pathway, PATHWAYS.manual);
+  assert.notEqual(earlyTermination.status, "Likely not eligible");
+
+  const earlyButAlreadyDone = screen({
+    serviceType: "Early Termination of Probation",
+    probationCompleted: "yes",
+    currentlyOnProbation: "no",
+  });
+  assert.equal(earlyButAlreadyDone.pathway, PATHWAYS.dismissalAuto);
+  assert.equal(earlyButAlreadyDone.status, "Needs attorney review");
+
+  const sealingAConviction = screen({ serviceType: "Record Sealing" });
+  assert.equal(sealingAConviction.status, "Needs attorney review");
+  assert.equal(sealingAConviction.pathway, PATHWAYS.dismissalAuto);
+
+  const expungingAnArrest = screen({
+    recordType: "Arrest Only",
+    serviceType: "Expungement",
+    probationCompleted: "",
+    currentlyOnProbation: "no",
+  });
+  assert.equal(expungingAnArrest.status, "Needs attorney review");
+  assert.equal(expungingAnArrest.pathway, PATHWAYS.arrestAuto);
+
+  const arrestOnProbation = screen({
+    recordType: "Arrest Only",
+    serviceType: "Record Sealing",
+    probationCompleted: "",
+    currentlyOnProbation: "yes",
+  });
+  assert.equal(arrestOnProbation.status, "Needs attorney review");
+  assert.notEqual(arrestOnProbation.status, "Likely not eligible");
+
+  const infractionWithProbation = screen({
+    recordType: "Infraction",
+    probationCompleted: "yes",
+    currentlyOnProbation: "no",
+  });
+  assert.equal(infractionWithProbation.pathway, PATHWAYS.dismissalReview);
+  assert.equal(infractionWithProbation.status, "Needs attorney review");
+});
+
+test("juvenile, blank, and unfinished probation answers are manual", () => {
+  const juvenile = screen({ recordType: "Juvenile" });
+  assert.equal(juvenile.status, "Needs manual review");
+  assert.equal(juvenile.pathway, PATHWAYS.manual);
+
+  const blank = screen({ recordType: "", probationCompleted: "", currentlyOnProbation: "" });
+  assert.equal(blank.status, "Needs manual review");
+  assert.equal(blank.pathway, PATHWAYS.manual);
+
+  const unfinished = screen({ probationCompleted: "no", currentlyOnProbation: "no" });
+  assert.equal(unfinished.status, "Needs manual review");
+  assert.equal(unfinished.pathway, PATHWAYS.manual);
+
+  const supervisionBlank = screen({ currentlyOnProbation: "" });
+  assert.equal(supervisionBlank.status, "Needs manual review");
+  assert.equal(supervisionBlank.pathway, PATHWAYS.dismissalReview);
+});
+
+test("empty or messy input does not throw", () => {
+  const result = screenEligibility(null as unknown as ScreeningInput);
+  assert.equal(result.status, "Needs manual review");
+  assert.equal(result.pathway, PATHWAYS.manual);
+  assert.ok(result.reasons.length > 0);
+  assert.equal(result.reasons.every((reason) => reason.length > 0 && reason.length < 500), true);
+});
+
+test("staff section is labeled and is not a client decision", () => {
+  const blocks = screeningBlocks(screen());
+  assert.deepEqual(blocks[0], {
+    type: "heading_2",
+    text: "Eligibility screening (suggested)",
+  });
+  const text = blocks.map((block) => block.text).join("\n");
+  assert.match(text, /not shown to the client/);
+  assert.match(text, /Eligibility status: Likely eligible/);
+  assert.match(text, /Suggested pathway: PC 1203\.4 \/ CR-180 \(auto-route\)/);
+  assert.match(text, /Needs attorney review: No/);
+  assert.equal(text.toLowerCase().includes("ssn"), false);
+});
+
+test("Notion columns are filled only when they exist and can hold the value", () => {
+  assert.deepEqual(ELIGIBILITY_STATUSES, [
+    "Likely eligible",
+    "Needs attorney review",
+    "Needs manual review",
+    "Likely not eligible",
+  ]);
+  const result = screen({ flags: { warrants: true } });
+  assert.deepEqual(screeningNotionProperties(null, result), {});
+  assert.deepEqual(screeningNotionProperties({}, result), {});
+
+  const ready = screeningNotionProperties(
+    {
+      "Eligibility Status": {
+        type: "select",
+        select: { options: [{ name: "Likely not eligible" }] },
+      },
+      "Suggested Pathway": { type: "rich_text", rich_text: {} },
+      "Needs Attorney Review": { type: "checkbox", checkbox: {} },
+      Name: { type: "title", title: {} },
+    },
+    result
+  );
+  assert.deepEqual(ready[NOTION_ELIGIBILITY_PROPERTIES.status], {
+    select: { name: "Likely not eligible" },
+  });
+  assert.deepEqual(ready[NOTION_ELIGIBILITY_PROPERTIES.pathway], {
+    rich_text: [{ text: { content: PATHWAYS.dismissalAuto } }],
+  });
+  assert.deepEqual(ready[NOTION_ELIGIBILITY_PROPERTIES.needsAttorneyReview], {
+    checkbox: true,
+  });
+  assert.equal("Name" in ready, false);
+
+  const statusOnly = screeningNotionProperties(
+    {
+      "Eligibility Status": {
+        type: "status",
+        status: { options: [{ name: "Likely eligible" }, { name: "Needs attorney review" }] },
+      },
+    },
+    result
+  );
+  assert.deepEqual(statusOnly, {});
+
+  const statusMatch = screeningNotionProperties(
+    {
+      "Eligibility Status": {
+        type: "status",
+        status: { options: [{ name: "Likely not eligible" }] },
+      },
+    },
+    result
+  );
+  assert.deepEqual(statusMatch[NOTION_ELIGIBILITY_PROPERTIES.status], {
+    status: { name: "Likely not eligible" },
+  });
+
+  const wrongCheckbox = screeningNotionProperties(
+    { "Needs Attorney Review": { type: "rich_text", rich_text: {} } },
+    screen()
+  );
+  assert.deepEqual(wrongCheckbox, {});
+
+  const fromSource = notionSchemaProperties({
+    properties: { "Eligibility Status": { type: "select", select: { options: [] } } },
+  });
+  assert.equal(fromSource?.["Eligibility Status"] != null, true);
+  assert.equal(notionSchemaProperties({}), null);
+  assert.equal(notionSchemaProperties(null), null);
+});

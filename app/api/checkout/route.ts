@@ -5,6 +5,13 @@ import { del, head, put } from "@vercel/blob";
 import { deleteBlobWithRetry } from "../../../lib/blob-delete";
 import Stripe from "stripe";
 import { CALIFORNIA, serviceByType } from "../../../lib/catalog";
+import {
+  notionSchemaProperties,
+  screenEligibility,
+  screeningBlocks,
+  screeningNotionProperties,
+  type ScreeningResult,
+} from "../../../lib/eligibility";
 import { filingAnswers, intakeBlocks, type IntakeBlock } from "../../../lib/intake-record";
 import {
   decodeSignaturePng,
@@ -103,6 +110,7 @@ async function syncToFilingEngine(params: {
   recordId: string;
   intake: ValidIntake;
   signaturePath: string;
+  screening: ScreeningResult | null;
 }): Promise<void> {
   const baseUrl = process.env.CASE_MASTER_API_URL?.replace(/\/+$/, "");
   const token = serviceToken();
@@ -117,8 +125,12 @@ async function syncToFilingEngine(params: {
     "Content-Type": "application/json",
     "X-Service-Token": token,
   };
-  const { intake, recordId, signaturePath } = params;
-  const answers = filingAnswers(intake, { notionRecordId: recordId, signaturePath });
+  const { intake, recordId, signaturePath, screening } = params;
+  const answers = filingAnswers(intake, {
+    notionRecordId: recordId,
+    signaturePath,
+    screening,
+  });
 
   let intakeId: number | null = null;
   try {
@@ -184,6 +196,62 @@ async function syncToFilingEngine(params: {
 function richText(value: string) {
   const content = (value.trim() || "Not provided").slice(0, 2000);
   return { rich_text: [{ text: { content } }] };
+}
+
+function suggestEligibility(intake: ValidIntake): ScreeningResult | null {
+  try {
+    return screenEligibility(intake);
+  } catch (err) {
+    console.error(
+      "[checkout] Eligibility screening failed",
+      err instanceof Error ? err.name : "unknown"
+    );
+    return null;
+  }
+}
+
+function pageBlocks(
+  intake: ValidIntake,
+  signaturePath: string,
+  screening: ScreeningResult | null
+): IntakeBlock[] {
+  const body = intakeBlocks(intake, signaturePath);
+  if (!screening) return body;
+  return [...screeningBlocks(screening), ...body];
+}
+
+/**
+ * Writes the suggestion onto columns the owner has added. A missing column,
+ * a rejected select option, or any other Notion error is logged and ignored.
+ * The page body already contains the same suggestion.
+ */
+async function saveSuggestedScreening(
+  pageId: string,
+  screening: ScreeningResult
+): Promise<void> {
+  const dataSourceId = process.env.NOTION_DATA_SOURCE_ID;
+  if (!dataSourceId) return;
+  try {
+    const notion = getNotion();
+    const source = await notion.dataSources.retrieve({ data_source_id: dataSourceId });
+    const properties = screeningNotionProperties(notionSchemaProperties(source), screening);
+    const entries = Object.entries(properties);
+    if (entries.length === 0) return;
+    try {
+      await notion.pages.update({ page_id: pageId, properties });
+    } catch (err) {
+      console.error("[checkout] Eligibility properties were not saved together", err);
+      for (const [name, value] of entries) {
+        try {
+          await notion.pages.update({ page_id: pageId, properties: { [name]: value } });
+        } catch (one) {
+          console.error(`[checkout] Eligibility property ${name} was not saved`, one);
+        }
+      }
+    }
+  } catch (err) {
+    console.error("[checkout] Eligibility properties were not saved", err);
+  }
 }
 
 function notionBlock(block: IntakeBlock) {
@@ -268,6 +336,7 @@ async function createCheckout(intake: ValidIntake): Promise<CheckoutResult> {
     return openStripeSession(intake, service.fee, saved.recordId);
   }
 
+  const screening = suggestEligibility(intake);
   const activeFlags = Object.entries(intake.flags)
     .filter(([, value]) => value)
     .map(([key]) => key)
@@ -322,7 +391,7 @@ async function createCheckout(intake: ValidIntake): Promise<CheckoutResult> {
         Flags: { rich_text: [{ text: { content: activeFlags || "None" } }] },
         "Payment Status": { select: { name: "Pending" } },
       },
-      children: intakeBlocks(intake, signaturePath).map(notionBlock),
+      children: pageBlocks(intake, signaturePath, screening).map(notionBlock),
     });
     recordId = page.id;
   } catch (err) {
@@ -341,7 +410,8 @@ async function createCheckout(intake: ValidIntake): Promise<CheckoutResult> {
     savedIntakes.set(key, { recordId, expires: Date.now() + 15 * 60 * 1000 });
   }
 
-  await syncToFilingEngine({ recordId, intake, signaturePath });
+  if (screening) await saveSuggestedScreening(recordId, screening);
+  await syncToFilingEngine({ recordId, intake, signaturePath, screening });
   return openStripeSession(intake, service.fee, recordId);
 }
 

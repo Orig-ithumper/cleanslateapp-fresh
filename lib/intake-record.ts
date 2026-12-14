@@ -1,4 +1,5 @@
 import { FLAG_KEYS, FLAG_LABELS } from "./catalog.ts";
+import type { ScreeningResult } from "./eligibility.ts";
 import { YES_NO_QUESTIONS } from "./intake-options.ts";
 import type { ValidIntake, YesNo } from "./intake-validation.ts";
 
@@ -139,7 +140,11 @@ export function intakeBlocks(intake: ValidIntake, signaturePath: string): Intake
  */
 export function filingAnswers(
   intake: ValidIntake,
-  extra: { notionRecordId: string; signaturePath: string }
+  extra: {
+    notionRecordId: string;
+    signaturePath: string;
+    screening?: ScreeningResult | null;
+  }
 ): Record<string, unknown> {
   const answers: Record<string, unknown> = {
     notionRecordId: extra.notionRecordId,
@@ -173,5 +178,14 @@ export function filingAnswers(
     submissionId: intake.submissionId,
   };
   if (intake.ssn4) answers.ssn4 = intake.ssn4;
+  // The Railway intake schema stores answers as an open dictionary.
+  // These keys are a staff suggestion. They are omitted when screening did
+  // not run, and they are not shown to the client.
+  if (extra.screening) {
+    answers.eligibilityStatus = extra.screening.status;
+    answers.suggestedPathway = extra.screening.pathway;
+    answers.needsAttorneyReview = extra.screening.needsAttorneyReview;
+    answers.eligibilityReasons = extra.screening.reasons;
+  }
   return answers;
 }

@@ -82,4 +82,26 @@ test("filing answers include the new fields and the SSN only for the backend", (
     signaturePath: "signatures/ada-abc.png",
   });
   assert.equal("ssn4" in omitted, false);
+  assert.equal("eligibilityStatus" in omitted, false);
+});
+
+test("filing answers can carry the staff screening suggestion", () => {
+  const intake = accepted();
+  const answers = filingAnswers(intake, {
+    notionRecordId: "page-1",
+    signaturePath: "signatures/ada-abc.png",
+    screening: {
+      status: "Needs manual review",
+      pathway: "Manual review",
+      needsAttorneyReview: true,
+      reasons: ["The record type needs a person to look at it."],
+    },
+  });
+  assert.equal(answers.eligibilityStatus, "Needs manual review");
+  assert.equal(answers.suggestedPathway, "Manual review");
+  assert.equal(answers.needsAttorneyReview, true);
+  assert.deepEqual(answers.eligibilityReasons, [
+    "The record type needs a person to look at it.",
+  ]);
+  assert.equal(answers.ssn4, "9876");
 });
