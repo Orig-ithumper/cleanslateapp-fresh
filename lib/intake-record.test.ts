@@ -23,7 +23,7 @@ function accepted(): ValidIntake {
       countyConviction: "",
       year: "2020",
       caseDescription: "Arrest only. No conviction.",
-      probationCompleted: "",
+      probationCompleted: "no",
       outstandingFines: "no",
       currentlyOnProbation: "yes",
       multipleCases: "no",
@@ -53,7 +53,7 @@ test("Notion body is readable and does not contain the SSN", () => {
   assert.match(text, /County of filing: Fresno/);
   assert.match(text, /County of conviction: Not provided/);
   assert.match(text, /Arrest only. No conviction./);
-  assert.match(text, /Have you completed probation\? Not answered/);
+  assert.match(text, /Have you completed probation\? No/);
   assert.match(text, /Friend\/Family/);
   assert.match(text, /signatures\/ada-abc.png/);
   assert.match(text, /Agreed to the terms and conditions: Yes/);

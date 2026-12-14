@@ -299,37 +299,44 @@ function YesNoControl({
   label,
   value,
   onChange,
+  error,
+  errorId,
 }: {
   label: string;
   value: YesNo;
   onChange: (next: YesNo) => void;
+  error?: string;
+  errorId: string;
 }) {
   return (
-    <div className="flex flex-col gap-2 sm:flex-row sm:items-center sm:justify-between">
-      <span className="min-w-0 text-sm text-gray-800">{label}</span>
-      <div className="flex shrink-0 gap-2">
-        {(["yes", "no"] as const).map((option) => {
-          const selected = value === option;
-          return (
-            <button
-              key={option}
-              type="button"
-              aria-pressed={selected}
-              onClick={() => onChange(option)}
-              className={
-                "min-w-[70px] rounded-lg border-2 px-4 py-2 text-sm font-medium " +
-                (selected
-                  ? option === "yes"
-                    ? "border-green-600 bg-green-50 text-green-700"
-                    : "border-gray-400 bg-gray-50 text-gray-700"
-                  : "border-gray-200 bg-white text-gray-700")
-              }
-            >
-              {option === "yes" ? "Yes" : "No"}
-            </button>
-          );
-        })}
+    <div className="flex flex-col gap-2">
+      <div className="flex flex-col gap-2 sm:flex-row sm:items-center sm:justify-between">
+        <span className="min-w-0 text-sm text-gray-800">{label}</span>
+        <div className="flex shrink-0 gap-2" role="group" aria-label={label}>
+          {(["yes", "no"] as const).map((option) => {
+            const selected = value === option;
+            return (
+              <button
+                key={option}
+                type="button"
+                aria-pressed={selected}
+                onClick={() => onChange(option)}
+                className={
+                  "min-w-[70px] rounded-lg border-2 px-4 py-2 text-sm font-medium " +
+                  (selected
+                    ? option === "yes"
+                      ? "border-green-600 bg-green-50 text-green-700"
+                      : "border-gray-400 bg-gray-50 text-gray-700"
+                    : "border-gray-200 bg-white text-gray-700")
+                }
+              >
+                {option === "yes" ? "Yes" : "No"}
+              </button>
+            );
+          })}
+        </div>
       </div>
+      <FieldError id={errorId} message={error} />
     </div>
   );
 }
@@ -597,6 +604,28 @@ export default function DynamicIntakeForm({
     };
   }
 
+  function pointAtFirstError(stepErrors: FieldErrors, index: number) {
+    const firstKey = (STEP_FIELD_KEYS[index] ?? []).find((key) => stepErrors[key]);
+    queueMicrotask(() => {
+      const container = firstKey ? document.getElementById(firstKey) : null;
+      const focusable =
+        container &&
+        (container.matches("input, select, textarea, button")
+          ? container
+          : container.querySelector("input, select, textarea, button"));
+      const target = focusable instanceof HTMLElement ? focusable : container;
+      if (target) {
+        if (!target.hasAttribute("tabindex") && target === container) {
+          target.setAttribute("tabindex", "-1");
+        }
+        target.scrollIntoView({ behavior: "smooth", block: "center" });
+        target.focus();
+        return;
+      }
+      summaryRef.current?.focus();
+    });
+  }
+
   function validateStep(index: number, returnToken: string | null = null): boolean {
     const result = validateIntake(buildDraft(returnToken));
     if (result.ok) {
@@ -609,7 +638,7 @@ export default function DynamicIntakeForm({
       return true;
     }
     setErrors(stepErrors);
-    queueMicrotask(() => summaryRef.current?.focus());
+    pointAtFirstError(stepErrors, index);
     return false;
   }
 
@@ -637,7 +666,7 @@ export default function DynamicIntakeForm({
       setStep(index);
       const stepErrors = errorsForStep(result.errors, index);
       setErrors(Object.keys(stepErrors).length ? stepErrors : result.errors);
-      queueMicrotask(() => summaryRef.current?.focus());
+      pointAtFirstError(Object.keys(stepErrors).length ? stepErrors : result.errors, index);
       return;
     }
     sessionStorage.setItem(`intake:${token}`, JSON.stringify(result.value));
@@ -1066,12 +1095,13 @@ export default function DynamicIntakeForm({
               <div className="space-y-5">
                 <div id="recordType">
                   <label htmlFor="record-type" className="mb-1.5 block text-sm font-medium text-gray-800">
-                    Type of Record
+                    Type of Record *
                   </label>
                   <select
                     id="record-type"
                     value={recordType}
                     onChange={(event) => setRecordType(event.target.value)}
+                    aria-invalid={Boolean(errors.recordType)}
                     className={inputBorder("recordType")}
                   >
                     <option value="">Select</option>
@@ -1123,12 +1153,13 @@ export default function DynamicIntakeForm({
                 />
                 <div id="year">
                   <label htmlFor="year-input" className="mb-1.5 block text-sm font-medium text-gray-800">
-                    Approximate Year of Incident
+                    Approximate Year of Incident *
                   </label>
                   <select
                     id="year-input"
                     value={year}
                     onChange={(event) => setYear(event.target.value)}
+                    aria-invalid={Boolean(errors.year)}
                     className={inputBorder("year")}
                   >
                     <option value="">Select Year</option>
@@ -1165,9 +1196,11 @@ export default function DynamicIntakeForm({
                   {YES_NO_QUESTIONS.map((question) => (
                     <div key={question.key} id={question.key}>
                       <YesNoControl
-                        label={question.label}
+                        label={`${question.label} *`}
                         value={yesNoValue(question.key)}
                         onChange={(value) => setYesNo(question.key, value)}
+                        error={errors[question.key]}
+                        errorId={`${question.key}-error`}
                       />
                     </div>
                   ))}

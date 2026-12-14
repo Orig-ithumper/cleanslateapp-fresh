@@ -207,8 +207,10 @@ function optionalChoice(
   if (!allowed(value)) errors[key] = message;
 }
 
-function yearError(value: string, currentYear: number): string | null {
-  if (!value) return null;
+function yearError(value: string, currentYear: number, required = false): string | null {
+  if (!value) {
+    return required ? "Select the approximate year of the incident." : null;
+  }
   const year = Number(value);
   if (!/^\d{4}$/.test(value) || year < INCIDENT_YEAR_START || year > currentYear) {
     return `Select a year from ${INCIDENT_YEAR_START} through ${currentYear}.`;
@@ -238,7 +240,9 @@ export function validateIntake(
   if (!service) errors.serviceType = "Select a service.";
 
   const state = text(record.state);
-  if (state !== CALIFORNIA.name) {
+  if (!state) {
+    errors.state = "Select your state.";
+  } else if (state !== CALIFORNIA.name) {
     errors.state = "We currently serve California only.";
   }
 
@@ -288,7 +292,11 @@ export function validateIntake(
   }
 
   const recordType = text(record.recordType);
-  optionalChoice(recordType, isRecordType, "Select a type of record.", errors, "recordType");
+  if (!recordType) {
+    errors.recordType = "Select a type of record.";
+  } else {
+    optionalChoice(recordType, isRecordType, "Select a type of record.", errors, "recordType");
+  }
 
   const caseNumber = text(record.caseNumber);
   if (caseNumber && !boundedText(caseNumber, 80, false)) {
@@ -314,7 +322,7 @@ export function validateIntake(
 
   const currentYear = calendarParts(now).year;
   const year = text(record.year);
-  const incidentYearError = yearError(year, currentYear);
+  const incidentYearError = yearError(year, currentYear, true);
   if (incidentYearError) errors.year = incidentYearError;
 
   const caseDescription = text(record.caseDescription);
@@ -326,10 +334,10 @@ export function validateIntake(
   const outstandingFines = yesNo(record.outstandingFines);
   const currentlyOnProbation = yesNo(record.currentlyOnProbation);
   const multipleCases = yesNo(record.multipleCases);
-  if (probationCompleted === null) errors.probationCompleted = "Choose Yes or No.";
-  if (outstandingFines === null) errors.outstandingFines = "Choose Yes or No.";
-  if (currentlyOnProbation === null) errors.currentlyOnProbation = "Choose Yes or No.";
-  if (multipleCases === null) errors.multipleCases = "Choose Yes or No.";
+  if (!probationCompleted) errors.probationCompleted = "Choose Yes or No.";
+  if (!outstandingFines) errors.outstandingFines = "Choose Yes or No.";
+  if (!currentlyOnProbation) errors.currentlyOnProbation = "Choose Yes or No.";
+  if (!multipleCases) errors.multipleCases = "Choose Yes or No.";
 
   const additionalCases: AdditionalCase[] = [];
   const rawCases = record.additionalCases;
