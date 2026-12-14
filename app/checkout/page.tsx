@@ -1,50 +1,58 @@
 "use client";
 
-import { Suspense, useEffect, useState, useRef } from "react";
-import { useSearchParams, useRouter } from "next/navigation";
+import { Suspense, useEffect, useState } from "react";
+import Link from "next/link";
+import { useRouter, useSearchParams } from "next/navigation";
 import LegalDisclosure from "../components/legal-disclosure";
+import {
+  CALIFORNIA,
+  FLAG_LABELS,
+  serviceByType,
+  type FlagKey,
+} from "../../lib/catalog";
+import { validateIntake, type ValidIntake } from "../../lib/intake-validation";
 
-type IntakePayload = {
-  serviceType: string;
-  serviceFee: string;
-  state: string;
-  fee: string;
-  waiver: string;
-  fullName: string;
-  dob: string;
-  email: string;
-  phone: string;
-  contactMethod: string;
-  caseNumber: string;
-  county: string;
-  year: string;
-  charge: string;
-  disposition: string;
-  signature: string | null;
-  flags: Record<string, boolean>;
-};
+function ReviewRow({ label, value }: { label: string; value: string }) {
+  return (
+    <>
+      <dt className="text-gray-600">{label}</dt>
+      <dd className="mb-3 min-w-0 break-words text-gray-900 sm:mb-0">{value}</dd>
+    </>
+  );
+}
 
 function CheckoutPageInner() {
   const searchParams = useSearchParams();
   const router = useRouter();
-  const [data, setData] = useState<IntakePayload | null>(null);
+  const [data, setData] = useState<ValidIntake | null>(null);
   const [notFound, setNotFound] = useState(false);
   const [submitting, setSubmitting] = useState(false);
   const [submitError, setSubmitError] = useState<string | null>(null);
-  const hasLoaded = useRef(false);
 
   useEffect(() => {
-    if (hasLoaded.current) return;
-    hasLoaded.current = true;
     const token = searchParams.get("token");
-    if (!token) { setNotFound(true); return; }
-    const raw = sessionStorage.getItem("intake:" + token);
-    if (!raw) { setNotFound(true); return; }
-    setData(JSON.parse(raw));
-    sessionStorage.removeItem("intake:" + token);
+    if (!token) {
+      setNotFound(true);
+      return;
+    }
+    const raw = sessionStorage.getItem(`intake:${token}`);
+    if (!raw) {
+      setNotFound(true);
+      return;
+    }
+    try {
+      const parsed = validateIntake(JSON.parse(raw));
+      if (!parsed.ok) {
+        setNotFound(true);
+        return;
+      }
+      setData(parsed.value);
+    } catch {
+      setNotFound(true);
+    }
   }, [searchParams]);
 
-  const handleSubmit = async () => {
+  async function handleSubmit() {
     if (!data) return;
     setSubmitting(true);
     setSubmitError(null);
@@ -54,64 +62,158 @@ function CheckoutPageInner() {
         headers: { "Content-Type": "application/json" },
         body: JSON.stringify(data),
       });
-      const result = await res.json();
+      const result = (await res.json().catch(() => ({}))) as {
+        error?: string;
+        checkoutUrl?: string;
+      };
       if (!res.ok) {
         setSubmitError(result.error ?? "Submission failed. Please try again.");
         return;
       }
-      if (result.checkoutUrl) window.location.href = result.checkoutUrl;
-      else router.push("/confirmation?id=" + result.recordId);
+      if (result.checkoutUrl) {
+        window.location.href = result.checkoutUrl;
+        return;
+      }
+      setSubmitError("Payment setup did not return a checkout link. Please try again.");
     } catch {
-      setSubmitError("Network error — please try again.");
+      setSubmitError("Network error. Please try again.");
     } finally {
       setSubmitting(false);
     }
-  };
+  }
 
-  if (notFound) return <main className="min-h-screen bg-gray-50 py-10 px-4"><div className="max-w-xl mx-auto bg-white shadow-md rounded-lg p-8 text-center"><h1 className="text-xl font-bold text-gray-800 mb-3">We couldn&apos;t find your intake details</h1><p className="text-gray-600 mb-6">Your session may have expired, or this link was opened in a new tab. Please start over from the intake form.</p><button onClick={() => router.push("/")} className="bg-indigo-600 hover:bg-indigo-700 text-white font-semibold px-6 py-3 rounded-lg shadow">Back to Intake Form</button></div></main>;
-  if (!data) return <main className="min-h-screen bg-gray-50 py-10 px-4">Loading…</main>;
+  if (notFound) {
+    return (
+      <main className="min-h-screen bg-gray-50 px-4 py-10">
+        <div className="mx-auto max-w-xl rounded-lg bg-white p-8 text-center shadow-md">
+          <h1 className="mb-3 text-xl font-bold text-gray-800">
+            We couldn&apos;t find your intake details
+          </h1>
+          <p className="mb-6 text-gray-600">
+            Your session may have expired, or this link was opened in a new tab.
+            Please start over from the intake form.
+          </p>
+          <button
+            type="button"
+            onClick={() => router.push("/")}
+            className="rounded-lg bg-indigo-600 px-6 py-3 font-semibold text-white shadow hover:bg-indigo-700"
+          >
+            Back to Intake Form
+          </button>
+        </div>
+      </main>
+    );
+  }
 
-  const activeFlags = Object.entries(data.flags).filter(([, value]) => value).map(([key]) => key.replace(/([A-Z])/g, " $1").trim());
-  const courtFee = Number(data.fee) || 0;
-  const serviceFee = Number(data.serviceFee) || 0;
-  const totalDue = serviceFee;
-  const rowClass = "grid grid-cols-[220px_1fr] gap-x-6 gap-y-2 text-sm items-baseline";
-  const labelClass = "text-gray-500";
-  const valueClass = "text-gray-900 min-w-0 break-words";
+  if (!data) {
+    return (
+      <main className="min-h-screen bg-gray-50 px-4 py-10" role="status" aria-live="polite">
+        Loading…
+      </main>
+    );
+  }
 
-  return <main className="min-h-screen bg-gray-50 py-10 px-4"><div className="max-w-2xl mx-auto bg-white shadow-md rounded-lg p-8">
-    <h1 className="text-3xl font-extrabold text-indigo-700 mb-2">Review & Checkout</h1>
-    <p className="text-gray-600 mb-8">Please confirm your details before proceeding to payment.</p>
-    <section className="mb-8"><h2 className="text-lg font-bold text-gray-800 mb-3">State & Filing</h2><dl className={rowClass}>
-      <dt className={labelClass}>Service</dt><dd className={valueClass}>{data.serviceType || "—"}</dd>
-      <dt className={labelClass}>State</dt><dd className={valueClass}>{data.state || "—"}</dd>
-      <dt className={labelClass}>Estimated Court Filing Fee</dt><dd className={valueClass}>{courtFee === 0 ? "None" : "$" + courtFee.toFixed(2)}</dd>
-      <dt className={labelClass}>Waiver Available</dt><dd className={valueClass}>{data.waiver === "true" ? "Yes" : "No"}</dd>
-      <dt className={labelClass}>Service Fee</dt><dd className={valueClass}>${serviceFee.toFixed(2)}</dd>
-      <dt className="text-gray-700 font-semibold border-t pt-2 mt-1">Service Fee Due Now</dt><dd className="font-semibold text-gray-900 border-t pt-2 mt-1">${totalDue.toFixed(2)}</dd>
-    </dl></section>
-    <section className="mb-8"><h2 className="text-lg font-bold text-gray-800 mb-3">Personal Information</h2><dl className={rowClass}>
-      <dt className={labelClass}>Full Name</dt><dd className={valueClass}>{data.fullName || "—"}</dd>
-      <dt className={labelClass}>Date of Birth</dt><dd className={valueClass}>{data.dob || "—"}</dd>
-      <dt className={labelClass}>Email</dt><dd className={valueClass}>{data.email || "—"}</dd>
-      <dt className={labelClass}>Phone</dt><dd className={valueClass}>{data.phone || "—"}</dd>
-      <dt className={labelClass}>Preferred Contact Method</dt><dd className={valueClass}>{data.contactMethod || "—"}</dd>
-    </dl></section>
-    <section className="mb-8"><h2 className="text-lg font-bold text-gray-800 mb-3">Record Details</h2><dl className={rowClass}>
-      <dt className={labelClass}>Case Number</dt><dd className={valueClass}>{data.caseNumber || "—"}</dd>
-      <dt className={labelClass}>County</dt><dd className={valueClass}>{data.county || "—"}</dd>
-      <dt className={labelClass}>Year</dt><dd className={valueClass}>{data.year || "—"}</dd>
-      <dt className={labelClass}>Charge</dt><dd className={valueClass}>{data.charge || "—"}</dd>
-      <dt className={labelClass}>Disposition</dt><dd className={valueClass}>{data.disposition || "—"}</dd>
-    </dl></section>
-    {activeFlags.length > 0 && <section className="mb-8"><h2 className="text-lg font-bold text-gray-800 mb-3">Flagged Items</h2><ul className="list-disc list-inside text-sm text-gray-700">{activeFlags.map(f => <li key={f} className="capitalize">{f}</li>)}</ul></section>}
-    <LegalDisclosure className="mb-4" />
-    {submitError && <p className="text-red-600 text-sm mb-3">{submitError}</p>}
-    <button className="w-full bg-green-600 hover:bg-green-700 text-white font-semibold px-6 py-3 rounded-lg shadow disabled:opacity-50" disabled={submitting} onClick={handleSubmit}>{submitting ? "Processing…" : "Pay $" + totalDue.toFixed(2) + " & Submit"}</button>
-    <p className="mt-3 text-xs text-gray-500 text-center">By clicking Pay & Submit you agree to our <a href="/terms" className="underline">Terms of Service</a> and <a href="/privacy" className="underline">Privacy Policy</a>, and acknowledge that My-Clean-Slate is not a law firm and does not provide legal advice.</p>
-  </div></main>;
+  const service = serviceByType(data.serviceType);
+  const serviceFee = service?.fee ?? 0;
+  const activeFlags = (Object.keys(data.flags) as FlagKey[]).filter((key) => data.flags[key]);
+  const listClass =
+    "grid grid-cols-1 text-sm sm:grid-cols-[minmax(0,220px)_1fr] sm:gap-x-6 sm:gap-y-2";
+
+  return (
+    <main className="min-h-screen bg-gray-50 px-4 py-10">
+      <div className="mx-auto max-w-2xl rounded-lg bg-white p-6 shadow-md sm:p-8">
+        <h1 className="mb-2 text-3xl font-extrabold text-indigo-700">Review & Checkout</h1>
+        <p className="mb-8 text-gray-600">
+          Please confirm your details before proceeding to payment.
+        </p>
+
+        <section className="mb-8">
+          <h2 className="mb-3 text-lg font-bold text-gray-800">State & Filing</h2>
+          <dl className={listClass}>
+            <ReviewRow label="Service" value={data.serviceType} />
+            <ReviewRow label="State" value={data.state} />
+            <ReviewRow
+              label="Estimated Court Filing Fee"
+              value={`$${CALIFORNIA.estimatedCourtFilingFee.toFixed(2)}`}
+            />
+            <ReviewRow label="Waiver Available" value={CALIFORNIA.waiverAvailable ? "Yes" : "No"} />
+            <ReviewRow label="Service Fee" value={`$${serviceFee.toFixed(2)}`} />
+          </dl>
+          <div className="mt-3 grid grid-cols-1 border-t pt-3 text-sm sm:grid-cols-[minmax(0,220px)_1fr] sm:gap-x-6">
+            <div className="font-semibold text-gray-700">Service Fee Due Now</div>
+            <div className="font-semibold text-gray-900">${serviceFee.toFixed(2)}</div>
+          </div>
+        </section>
+
+        <section className="mb-8">
+          <h2 className="mb-3 text-lg font-bold text-gray-800">Personal Information</h2>
+          <dl className={listClass}>
+            <ReviewRow label="Full Name" value={data.fullName} />
+            <ReviewRow label="Date of Birth" value={data.dob} />
+            <ReviewRow label="Email" value={data.email} />
+            <ReviewRow label="Phone" value={data.phone} />
+            <ReviewRow label="Preferred Contact Method" value={data.contactMethod} />
+          </dl>
+        </section>
+
+        <section className="mb-8">
+          <h2 className="mb-3 text-lg font-bold text-gray-800">Record Details</h2>
+          <dl className={listClass}>
+            <ReviewRow label="Case Number" value={data.caseNumber} />
+            <ReviewRow label="County" value={data.county} />
+            <ReviewRow label="Year" value={data.year} />
+            <ReviewRow label="Charge" value={data.charge} />
+            <ReviewRow label="Disposition" value={data.disposition || "—"} />
+          </dl>
+        </section>
+
+        {activeFlags.length > 0 && (
+          <section className="mb-8">
+            <h2 className="mb-3 text-lg font-bold text-gray-800">Flagged Items</h2>
+            <ul className="list-disc pl-5 text-sm text-gray-700">
+              {activeFlags.map((flag) => (
+                <li key={flag}>{FLAG_LABELS[flag]}</li>
+              ))}
+            </ul>
+          </section>
+        )}
+
+        <LegalDisclosure className="mb-4" />
+        {submitError && (
+          <p role="alert" className="mb-3 text-sm text-red-700">
+            {submitError}
+          </p>
+        )}
+        <button
+          type="button"
+          className="w-full rounded-lg bg-green-600 px-6 py-3 font-semibold text-white shadow hover:bg-green-700 focus-visible:outline focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-green-800 disabled:opacity-50"
+          disabled={submitting || serviceFee <= 0}
+          aria-busy={submitting}
+          onClick={handleSubmit}
+        >
+          {submitting ? "Processing…" : `Pay $${serviceFee.toFixed(2)} & Submit`}
+        </button>
+        <p className="mt-3 text-center text-xs text-gray-600">
+          By clicking Pay & Submit you agree to our{" "}
+          <Link href="/terms" className="underline">Terms of Service</Link> and{" "}
+          <Link href="/privacy" className="underline">Privacy Policy</Link>, and acknowledge that
+          My-Clean-Slate is not a law firm and does not provide legal advice.
+        </p>
+      </div>
+    </main>
+  );
 }
 
 export default function CheckoutPage() {
-  return <Suspense fallback={<main className="min-h-screen bg-gray-50 py-10 px-4">Loading…</main>}><CheckoutPageInner /></Suspense>;
+  return (
+    <Suspense
+      fallback={
+        <main className="min-h-screen bg-gray-50 px-4 py-10" role="status">
+          Loading…
+        </main>
+      }
+    >
+      <CheckoutPageInner />
+    </Suspense>
+  );
 }

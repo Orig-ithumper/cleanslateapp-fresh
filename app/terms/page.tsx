@@ -1,6 +1,10 @@
 import type { Metadata } from "next";
+import Link from "next/link";
 
-export const metadata: Metadata = { title: "Terms of Service | My-Clean-Slate" };
+export const metadata: Metadata = {
+  title: "Terms of Service",
+  alternates: { canonical: "/terms" },
+};
 
 export default function TermsPage() {
   return (
@@ -13,7 +17,7 @@ export default function TermsPage() {
           These Terms govern your use of the My-Clean-Slate intake and document preparation
           service operated by My-Clean-Slate LLC (“My-Clean-Slate”, “we”, “us”). By submitting an
           intake or making a payment you agree to these Terms, our{" "}
-          <a href="/privacy">Privacy Policy</a> and our <a href="/disclaimer">Disclaimer</a>.
+          <Link href="/privacy">Privacy Policy</Link> and our <Link href="/disclaimer">Disclaimer</Link>.
         </p>
 
         <h2 className="text-xl font-bold mt-6">1. Nature of the service</h2>
@@ -21,7 +25,7 @@ export default function TermsPage() {
           My-Clean-Slate is an automated document generation system. We are not a law firm, we
           are not attorneys, we do not provide legal advice, and no attorney-client relationship
           is created. You make all decisions about which service to purchase and which forms to
-          file. See our <a href="/disclaimer">Disclaimer</a> for details.
+          file. See our <Link href="/disclaimer">Disclaimer</Link> for details.
         </p>
 
         <h2 className="text-xl font-bold mt-6">2. Eligibility and accuracy</h2>

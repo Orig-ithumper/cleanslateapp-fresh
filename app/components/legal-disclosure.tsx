@@ -1,3 +1,5 @@
+import Link from "next/link";
+
 export const DISCLOSURE_SHORT =
   "My-Clean-Slate is an automated document generation system, not a law firm. We are not attorneys and do not provide legal advice. No attorney-client relationship is created by using this service.";
 
@@ -18,7 +20,7 @@ export default function LegalDisclosure({ variant = "inline", className = "" }: 
         {DISCLOSURE_SHORT} Information you provide is used to prepare documents based on
         your answers; you are responsible for reviewing and filing them. If you need legal
         advice about your situation, consult a licensed California attorney.{" "}
-        <a href="/disclaimer" className="underline hover:text-gray-700">Full disclaimer</a>.
+        <Link href="/disclaimer" className="underline hover:text-gray-700">Full disclaimer</Link>.
       </p>
     );
   }
@@ -33,9 +35,9 @@ export default function LegalDisclosure({ variant = "inline", className = "" }: 
       <p className="font-semibold mb-1">Not a law firm. Not legal advice.</p>
       <p>
         {DISCLOSURE_SHORT} Read our{" "}
-        <a href="/disclaimer" className="underline">Disclaimer</a>,{" "}
-        <a href="/terms" className="underline">Terms of Service</a> and{" "}
-        <a href="/privacy" className="underline">Privacy Policy</a>.
+        <Link href="/disclaimer" className="underline">Disclaimer</Link>,{" "}
+        <Link href="/terms" className="underline">Terms of Service</Link> and{" "}
+        <Link href="/privacy" className="underline">Privacy Policy</Link>.
       </p>
     </div>
   );

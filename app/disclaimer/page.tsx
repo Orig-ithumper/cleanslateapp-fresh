@@ -1,7 +1,10 @@
 import type { Metadata } from "next";
 import { DISCLOSURE_SHORT } from "../components/legal-disclosure";
 
-export const metadata: Metadata = { title: "Disclaimer | My-Clean-Slate" };
+export const metadata: Metadata = {
+  title: "Disclaimer",
+  alternates: { canonical: "/disclaimer" },
+};
 
 export default function DisclaimerPage() {
   return (

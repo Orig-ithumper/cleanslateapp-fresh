@@ -1,26 +1,76 @@
 import { NextRequest, NextResponse } from "next/server";
 import Stripe from "stripe";
 import { Client } from "@notionhq/client";
+import { serviceFeeCents } from "../../../../lib/catalog";
 import { paymentConfirmationEmail } from "../../../../lib/email/Payment-Confirmation";
+import { siteOrigin } from "../../../../lib/site";
 
 export const runtime = "nodejs";
+export const dynamic = "force-dynamic";
 
-const stripe = new Stripe(process.env.STRIPE_SECRET_KEY!);
-const notion = new Client({ auth: process.env.NOTION_API_KEY });
-
-function getTitle(property: any): string {
-  return property?.title
-    ?.map((item: any) => item?.plain_text || item?.text?.content || "")
-    .join("") || "";
+function json(body: Record<string, unknown>, status = 200) {
+  return NextResponse.json(body, {
+    status,
+    headers: { "Cache-Control": "no-store" },
+  });
 }
 
-function getRichText(property: any): string {
-  return property?.rich_text
-    ?.map((item: any) => item?.plain_text || item?.text?.content || "")
-    .join("") || "";
+function getStripe(): Stripe | null {
+  const key = process.env.STRIPE_SECRET_KEY;
+  if (!key) return null;
+  return new Stripe(key);
 }
 
-function formatMoney(value: number | null | undefined): string {
+function getNotion(): Client | null {
+  const auth = process.env.NOTION_API_KEY;
+  if (!auth) return null;
+  return new Client({ auth });
+}
+
+function asRecord(value: unknown): Record<string, unknown> | null {
+  if (!value || typeof value !== "object") return null;
+  return value as Record<string, unknown>;
+}
+
+function getTitle(property: unknown): string {
+  const title = asRecord(property)?.title;
+  if (!Array.isArray(title)) return "";
+  return title
+    .map((item) => {
+      const record = asRecord(item);
+      const plain = record?.plain_text;
+      if (typeof plain === "string") return plain;
+      const text = asRecord(record?.text);
+      return typeof text?.content === "string" ? text.content : "";
+    })
+    .join("");
+}
+
+function getRichText(property: unknown): string {
+  const richText = asRecord(property)?.rich_text;
+  if (!Array.isArray(richText)) return "";
+  return richText
+    .map((item) => {
+      const record = asRecord(item);
+      const plain = record?.plain_text;
+      if (typeof plain === "string") return plain;
+      const text = asRecord(record?.text);
+      return typeof text?.content === "string" ? text.content : "";
+    })
+    .join("");
+}
+
+function selectName(property: unknown): string {
+  const name = asRecord(asRecord(property)?.select)?.name;
+  return typeof name === "string" ? name : "";
+}
+
+function numberValue(property: unknown): number {
+  const value = asRecord(property)?.number;
+  return typeof value === "number" ? value : 0;
+}
+
+function formatMoney(value: number): string {
   return new Intl.NumberFormat("en-US", {
     style: "currency",
     currency: "USD",
@@ -28,93 +78,109 @@ function formatMoney(value: number | null | undefined): string {
 }
 
 export async function POST(req: NextRequest) {
+  const stripe = getStripe();
+  const webhookSecret = process.env.STRIPE_WEBHOOK_SECRET;
+  if (!stripe || !webhookSecret) {
+    console.error("[stripe-webhook] Stripe is not configured");
+    return json({ error: "Webhook is not configured" }, 500);
+  }
+
   const body = await req.text();
   const signature = req.headers.get("stripe-signature");
-
   if (!signature) {
-    return NextResponse.json(
-      { error: "Missing signature" },
-      { status: 400 }
-    );
+    return json({ error: "Missing signature" }, 400);
   }
 
   let event: Stripe.Event;
-
   try {
-    event = stripe.webhooks.constructEvent(
-      body,
-      signature,
-      process.env.STRIPE_WEBHOOK_SECRET!
-    );
+    event = stripe.webhooks.constructEvent(body, signature, webhookSecret);
   } catch (err) {
-    console.error("Webhook signature verification failed", err);
-
-    return NextResponse.json(
-      { error: "Invalid signature" },
-      { status: 400 }
-    );
+    console.error("[stripe-webhook] Signature verification failed", err);
+    return json({ error: "Invalid signature" }, 400);
   }
 
   if (event.type !== "checkout.session.completed") {
-    return NextResponse.json({ received: true });
+    return json({ received: true });
   }
 
   const session = event.data.object as Stripe.Checkout.Session;
+  if (session.payment_status !== "paid" || session.mode !== "payment") {
+    console.warn(
+      `[stripe-webhook] Ignoring session ${session.id} with payment_status=${session.payment_status}`
+    );
+    return json({ received: true });
+  }
+
   const recordId = session.metadata?.notionRecordId;
-
   if (!recordId) {
-    console.warn("Completed checkout is missing notionRecordId metadata");
+    console.warn("[stripe-webhook] Completed checkout is missing notionRecordId");
+    return json({ received: true });
+  }
 
-    return NextResponse.json({ received: true });
+  const serviceType = session.metadata?.serviceType;
+  if (serviceType) {
+    const expected = serviceFeeCents(serviceType);
+    if (
+      expected == null ||
+      session.amount_total !== expected ||
+      session.currency !== "usd"
+    ) {
+      console.error(
+        `[stripe-webhook] Amount mismatch for session ${session.id}: expected ${expected} ${serviceType}, received ${session.amount_total} ${session.currency}`
+      );
+      return json({ error: "Payment amount did not match the service fee" }, 500);
+    }
+  }
+
+  const notion = getNotion();
+  if (!notion || !process.env.RESEND_API_KEY) {
+    console.error("[stripe-webhook] Notion or Resend is not configured");
+    return json({ error: "Webhook processing is not configured" }, 500);
   }
 
   try {
-    await notion.pages.update({
-      page_id: recordId,
-      properties: {
-        "Payment Status": {
-          select: {
-            name: "Paid",
-          },
+    const existing = await notion.pages.retrieve({ page_id: recordId });
+    const properties = asRecord(asRecord(existing)?.properties) ?? {};
+    const alreadyPaid = selectName(properties["Payment Status"]) === "Paid";
+
+    if (!alreadyPaid) {
+      await notion.pages.update({
+        page_id: recordId,
+        properties: {
+          "Payment Status": { select: { name: "Paid" } },
         },
-      },
-    });
-
-    const notionPage = (await notion.pages.retrieve({
-      page_id: recordId,
-    })) as any;
-
-    const properties = notionPage.properties;
+      });
+    }
 
     const customerName = getTitle(properties.Name);
-    const customerEmail = properties.Email?.email || "";
-    const customerFirstName =
-      customerName.trim().split(/\s+/)[0] || "Customer";
-
+    const customerEmail =
+      typeof asRecord(properties.Email)?.email === "string"
+        ? (asRecord(properties.Email)?.email as string)
+        : "";
     if (!customerEmail) {
       throw new Error("Notion record does not contain a customer email");
     }
 
+    const customerFirstName = customerName.trim().split(/\s+/)[0] || "Customer";
     const emailHtml = paymentConfirmationEmail({
       customerFirstName,
       customerName,
       customerEmail,
       orderId: session.id,
-      serviceType: properties["Service Type"]?.select?.name || "Not provided",
+      serviceType: selectName(properties["Service Type"]) || serviceType || "Not provided",
       county: getRichText(properties.County) || "Not provided",
       caseNumber: getRichText(properties["Case Number"]) || "Not provided",
-      paymentDate: new Date(session.created * 1000).toLocaleDateString(
-        "en-US",
-        {
-          year: "numeric",
-          month: "long",
-          day: "numeric",
-        }
+      paymentDate: new Date(session.created * 1000).toLocaleDateString("en-US", {
+        year: "numeric",
+        month: "long",
+        day: "numeric",
+        timeZone: "America/Los_Angeles",
+      }),
+      serviceFee: formatMoney(
+        numberValue(properties["Service Fee"]) || (session.amount_total ?? 0) / 100
       ),
-      serviceFee: formatMoney(properties["Service Fee"]?.number),
-      estimatedCourtFilingFee: formatMoney(
-        properties["Filing Fee"]?.number
-      ),
+      estimatedCourtFilingFee: formatMoney(numberValue(properties["Filing Fee"])),
+      siteUrl: siteOrigin(),
     });
 
     const resendResponse = await fetch("https://api.resend.com/emails", {
@@ -133,27 +199,16 @@ export async function POST(req: NextRequest) {
     });
 
     if (!resendResponse.ok) {
-      const resendError = await resendResponse.text();
-
-      throw new Error(
-        `Resend email failed (${resendResponse.status}): ${resendError}`
+      console.error(
+        `[stripe-webhook] Resend failed (${resendResponse.status}) for session ${session.id}`
       );
+      return json({ error: "Confirmation email failed" }, 500);
     }
 
-    console.log(
-      `Payment confirmation email sent for Stripe session ${session.id}`
-    );
-
-    return NextResponse.json({ received: true });
+    console.log(`[stripe-webhook] Confirmation recorded for session ${session.id}`);
+    return json({ received: true });
   } catch (err) {
-    console.error(
-      "Failed to process completed Stripe checkout",
-      err
-    );
-
-    return NextResponse.json(
-      { error: "Webhook processing failed" },
-      { status: 500 }
-    );
+    console.error("[stripe-webhook] Failed to process completed checkout", err);
+    return json({ error: "Webhook processing failed" }, 500);
   }
 }
