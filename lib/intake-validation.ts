@@ -178,11 +178,75 @@ export function usPhoneDigits(value: string): string | null {
   return digits.length === 10 ? digits : null;
 }
 
+export const INTAKE_DRAFT_KEY = "mcs-intake-draft";
+
 export function isPreviousFormIntake(input: unknown): boolean {
   const record = asRecord(input);
   if (!record) return false;
   const county = text(record.county);
   return county.length > 0 && record.countyFiling === undefined && record.agreedToTerms === undefined;
+}
+
+/** A saved checkout from this form that can be opened again on the intake page. */
+export function incompleteIntakeDraft(input: unknown): Record<string, unknown> | null {
+  const record = asRecord(input);
+  if (!record || isPreviousFormIntake(input)) return null;
+  if (typeof record.fullName !== "string" && typeof record.serviceType !== "string") return null;
+
+  const asFile = (value: unknown) => {
+    if (typeof value === "string" && value.trim()) {
+      const pathname = value.trim();
+      return { pathname, name: pathname.split("/").pop() || pathname };
+    }
+    if (
+      value &&
+      typeof value === "object" &&
+      typeof (value as { pathname?: unknown }).pathname === "string"
+    ) {
+      return value;
+    }
+    return null;
+  };
+  const courtDocs = Array.isArray(record.courtDocs)
+    ? record.courtDocs.flatMap((item) => {
+        const file = asFile(item);
+        return file ? [file] : [];
+      })
+    : [];
+
+  return {
+    step: 0,
+    serviceType: record.serviceType ?? "",
+    selectedState: record.state ?? record.selectedState ?? "",
+    fullName: record.fullName ?? "",
+    phone: record.phone ?? "",
+    email: record.email ?? "",
+    contactMethod: record.contactMethod ?? "",
+    dob: record.dob ?? "",
+    ssn4: record.ssn4 ?? "",
+    recordType: record.recordType ?? "",
+    caseNumber: record.caseNumber ?? "",
+    countyResidence: record.countyResidence ?? "",
+    countyFiling: record.countyFiling ?? record.county ?? "",
+    countyConviction: record.countyConviction ?? "",
+    year: record.year ?? "",
+    caseDescription: record.caseDescription ?? "",
+    probationCompleted: record.probationCompleted ?? "",
+    outstandingFines: record.outstandingFines ?? "",
+    currentlyOnProbation: record.currentlyOnProbation ?? "",
+    multipleCases: record.multipleCases ?? "",
+    additionalCases: Array.isArray(record.additionalCases) ? record.additionalCases : [],
+    courtDocs,
+    governmentId: asFile(record.governmentId),
+    veteran: record.veteran ?? "",
+    dd214: asFile(record.dd214),
+    referralSource: record.referralSource ?? "",
+    agreedToTerms: record.agreedToTerms === true,
+    acknowledged: record.acknowledged === true,
+    signature: typeof record.signature === "string" ? record.signature : null,
+    flags: record.flags ?? {},
+    submissionId: record.submissionId ?? null,
+  };
 }
 
 function optionalId(value: unknown): string | null {

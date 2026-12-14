@@ -152,6 +152,8 @@ export default function SignaturePad({
         ref={canvasRef}
         width={900}
         height={240}
+        tabIndex={0}
+        data-error-focus=""
         aria-label="Draw your signature"
         className="block w-full h-40 border-2 border-gray-400 rounded-lg bg-white cursor-crosshair touch-none"
         style={{ touchAction: "none" }}

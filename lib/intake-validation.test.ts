@@ -1,6 +1,6 @@
 import assert from "node:assert/strict";
 import test from "node:test";
-import { errorsForStep, isPreviousFormIntake, validateIntake } from "./intake-validation.ts";
+import { errorsForStep, incompleteIntakeDraft, isPreviousFormIntake, validateIntake } from "./intake-validation.ts";
 
 const NOW = new Date("2026-12-13T20:00:00.000Z");
 const SUBMISSION_ID = "11111111-1111-4111-8111-111111111111";
@@ -179,6 +179,16 @@ test("recognizes an intake saved by the previous form", () => {
     true
   );
   assert.equal(isPreviousFormIntake(payload()), false);
+});
+
+test("an unfinished newer intake can be opened again on the form", () => {
+  const saved = payload({ recordType: "", year: "", probationCompleted: "" });
+  const draft = incompleteIntakeDraft(saved);
+  assert.ok(draft);
+  assert.equal(draft?.fullName, "Ada Lopez");
+  assert.equal(draft?.recordType, "");
+  assert.equal(draft?.selectedState, "California");
+  assert.equal(incompleteIntakeDraft({ county: "Fresno" }), null);
 });
 
 test("keeps a 4-digit SSN and rejects anything else", () => {

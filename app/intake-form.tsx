@@ -41,6 +41,7 @@ import {
   STEP_FIELD_KEYS,
   errorsForStep,
   validateIntake,
+  INTAKE_DRAFT_KEY,
   type AdditionalCase,
   type FieldErrors,
   type YesNo,
@@ -59,7 +60,7 @@ import {
 const controlClass =
   "w-full min-w-0 rounded-md border border-gray-300 px-3 py-2 text-base";
 
-const DRAFT_KEY = "mcs-intake-draft";
+const DRAFT_KEY = INTAKE_DRAFT_KEY;
 
 const STEP_LABEL_LINES = [
   ["Client", "Info"],
@@ -312,7 +313,13 @@ function YesNoControl({
     <div className="flex flex-col gap-2">
       <div className="flex flex-col gap-2 sm:flex-row sm:items-center sm:justify-between">
         <span className="min-w-0 text-sm text-gray-800">{label}</span>
-        <div className="flex shrink-0 gap-2" role="group" aria-label={label}>
+        <div
+          className="flex shrink-0 gap-2"
+          role="group"
+          aria-label={label}
+          aria-invalid={error ? true : undefined}
+          aria-describedby={error ? errorId : undefined}
+        >
           {(["yes", "no"] as const).map((option) => {
             const selected = value === option;
             return (
@@ -320,6 +327,8 @@ function YesNoControl({
                 key={option}
                 type="button"
                 aria-pressed={selected}
+                aria-invalid={error ? true : undefined}
+                aria-describedby={error ? errorId : undefined}
                 onClick={() => onChange(option)}
                 className={
                   "min-w-[70px] rounded-lg border-2 px-4 py-2 text-sm font-medium " +
@@ -413,8 +422,9 @@ export default function DynamicIntakeForm({
       })
     );
     const stored = readDraft();
+    const highlightGaps = new URLSearchParams(window.location.search).get("fix") === "1";
     if (stored) {
-      if (stored.step !== undefined) setStep(stored.step);
+      if (!highlightGaps && stored.step !== undefined) setStep(stored.step);
       setServiceType(stored.serviceType);
       setSelectedState(stored.selectedState);
       setFullName(stored.fullName);
@@ -445,6 +455,55 @@ export default function DynamicIntakeForm({
       setSignature(stored.signature);
       setFlags(stored.flags);
       if (stored.submissionId) submissionId.current = stored.submissionId;
+      if (highlightGaps) {
+        const checked = validateIntake({
+          serviceType: stored.serviceType,
+          state: stored.selectedState,
+          fullName: stored.fullName,
+          dob: stored.dob,
+          email: stored.email,
+          phone: stored.phone,
+          contactMethod: stored.contactMethod,
+          ssn4: stored.ssn4,
+          recordType: stored.recordType,
+          caseNumber: stored.caseNumber,
+          countyResidence: stored.countyResidence,
+          countyFiling: stored.countyFiling,
+          countyConviction: stored.countyConviction,
+          year: stored.year,
+          caseDescription: stored.caseDescription,
+          probationCompleted: stored.probationCompleted,
+          outstandingFines: stored.outstandingFines,
+          currentlyOnProbation: stored.currentlyOnProbation,
+          multipleCases: stored.multipleCases,
+          additionalCases: stored.additionalCases.map(({ caseNumber: number, county, year: caseYear, recordType: type }) => ({
+            caseNumber: number,
+            county,
+            year: caseYear,
+            recordType: type,
+          })),
+          courtDocs: stored.courtDocs.map((file) => file.pathname),
+          governmentId: stored.governmentId?.pathname ?? null,
+          veteran: stored.veteran,
+          dd214: stored.dd214?.pathname ?? null,
+          referralSource: stored.referralSource,
+          agreedToTerms: stored.agreedToTerms,
+          acknowledged: stored.acknowledged,
+          signature: stored.signature ?? "",
+          flags: stored.flags,
+          submissionId: stored.submissionId,
+        });
+        if (!checked.ok) {
+          const firstStep = STEP_FIELD_KEYS.findIndex((keys) =>
+            keys.some((key) => checked.errors[key])
+          );
+          const index = firstStep === -1 ? 0 : firstStep;
+          const stepErrors = errorsForStep(checked.errors, index);
+          setStep(index);
+          setErrors(stepErrors);
+          focusRequest.current = { errors: stepErrors, step: index };
+        }
+      }
     }
     setDraftReady(true);
   }, []);
@@ -525,10 +584,36 @@ export default function DynamicIntakeForm({
     dd214Ref.current = dd214;
   }, [courtDocs, governmentId, dd214]);
 
+  const focusRequest = useRef<{ errors: FieldErrors; step: number } | null>(null);
+
   useEffect(() => {
+    if (focusRequest.current) return;
     panelRef.current?.focus();
     window.scrollTo({ top: 0, behavior: "smooth" });
   }, [step]);
+
+  useEffect(() => {
+    const request = focusRequest.current;
+    if (!request || request.step !== step) return;
+    focusRequest.current = null;
+    const firstKey = (STEP_FIELD_KEYS[step] ?? []).find((key) => request.errors[key]);
+    const container = firstKey ? document.getElementById(firstKey) : null;
+    const marked = container?.querySelector<HTMLElement>("[data-error-focus]");
+    const nested =
+      container?.matches("input, select, textarea")
+        ? container
+        : container?.querySelector<HTMLElement>("input, select, textarea, button");
+    const target = marked ?? (nested instanceof HTMLElement ? nested : container);
+    if (!target) {
+      summaryRef.current?.focus();
+      return;
+    }
+    if (target === container && !target.hasAttribute("tabindex")) {
+      target.setAttribute("tabindex", "-1");
+    }
+    target.scrollIntoView({ behavior: "smooth", block: "center" });
+    target.focus();
+  }, [step, errors]);
 
   function ensureSubmissionId(): string {
     if (!submissionId.current) submissionId.current = newId();
@@ -605,25 +690,7 @@ export default function DynamicIntakeForm({
   }
 
   function pointAtFirstError(stepErrors: FieldErrors, index: number) {
-    const firstKey = (STEP_FIELD_KEYS[index] ?? []).find((key) => stepErrors[key]);
-    queueMicrotask(() => {
-      const container = firstKey ? document.getElementById(firstKey) : null;
-      const focusable =
-        container &&
-        (container.matches("input, select, textarea, button")
-          ? container
-          : container.querySelector("input, select, textarea, button"));
-      const target = focusable instanceof HTMLElement ? focusable : container;
-      if (target) {
-        if (!target.hasAttribute("tabindex") && target === container) {
-          target.setAttribute("tabindex", "-1");
-        }
-        target.scrollIntoView({ behavior: "smooth", block: "center" });
-        target.focus();
-        return;
-      }
-      summaryRef.current?.focus();
-    });
+    focusRequest.current = { errors: stepErrors, step: index };
   }
 
   function validateStep(index: number, returnToken: string | null = null): boolean {
@@ -1208,7 +1275,9 @@ export default function DynamicIntakeForm({
                 {multipleCases === "yes" && (
                   <div id="additionalCases">
                     <div className="mb-3 flex flex-wrap items-center justify-between gap-2">
-                      <h3 className="text-sm font-semibold text-gray-800">Additional Cases</h3>
+                      <h3 tabIndex={-1} data-error-focus="" className="text-sm font-semibold text-gray-800">
+                        Additional Cases
+                      </h3>
                       <button
                         type="button"
                         onClick={() =>
