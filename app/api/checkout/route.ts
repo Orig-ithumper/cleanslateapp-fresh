@@ -2,7 +2,7 @@ import { createHash, randomUUID } from "node:crypto";
 import { NextRequest, NextResponse } from "next/server";
 import { Client } from "@notionhq/client";
 import { del, head, put } from "@vercel/blob";
-import { blobStoreConfigured } from "../../../lib/blob-auth";
+import { blobStoreConfigured, missingBlobConfigNames, missingEnvNames } from "../../../lib/blob-auth";
 import { deleteBlobWithRetry } from "../../../lib/blob-delete";
 import Stripe from "stripe";
 import { CALIFORNIA, serviceByType } from "../../../lib/catalog";
@@ -328,13 +328,12 @@ async function createCheckout(intake: ValidIntake): Promise<CheckoutResult> {
     };
   }
 
-  if (
-    !process.env.NOTION_API_KEY ||
-    !process.env.NOTION_DATA_SOURCE_ID ||
-    !process.env.STRIPE_SECRET_KEY ||
-    !blobStoreConfigured()
-  ) {
-    console.error("[checkout] Missing Notion, Stripe, or Blob configuration");
+  const missing = [
+    ...missingEnvNames(["NOTION_API_KEY", "NOTION_DATA_SOURCE_ID", "STRIPE_SECRET_KEY"]),
+    ...missingBlobConfigNames(),
+  ];
+  if (missing.length > 0) {
+    console.error(`[checkout] Missing configuration: ${missing.join(", ")}`);
     return {
       status: 503,
       body: { error: "Checkout is temporarily unavailable. Please try again later." },
