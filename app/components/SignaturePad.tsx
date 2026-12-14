@@ -4,15 +4,18 @@ import { useEffect, useRef, useState } from "react";
 
 type SignaturePadProps = {
   onChange: (dataUrl: string | null) => void;
+  value?: string | null;
 };
 
 export default function SignaturePad({
   onChange,
+  value = null,
 }: SignaturePadProps) {
   const canvasRef = useRef<HTMLCanvasElement>(null);
   const drawingRef = useRef(false);
   const activePointerRef = useRef<number | null>(null);
   const [hasDrawn, setHasDrawn] = useState(false);
+  const loadId = useRef(0);
 
   function prepareCanvas() {
     const canvas = canvasRef.current;
@@ -32,6 +35,25 @@ export default function SignaturePad({
   useEffect(() => {
     prepareCanvas();
   }, []);
+
+  useEffect(() => {
+    const canvas = canvasRef.current;
+    const ctx = canvas?.getContext("2d");
+    if (!canvas || !ctx || !value) return;
+    const id = loadId.current + 1;
+    loadId.current = id;
+    const image = new Image();
+    image.onload = () => {
+      if (loadId.current !== id) return;
+      ctx.clearRect(0, 0, canvas.width, canvas.height);
+      ctx.drawImage(image, 0, 0, canvas.width, canvas.height);
+      setHasDrawn(true);
+    };
+    image.src = value;
+    return () => {
+      if (loadId.current === id) loadId.current += 1;
+    };
+  }, [value]);
 
   function getPosition(
     event: React.PointerEvent<HTMLCanvasElement>

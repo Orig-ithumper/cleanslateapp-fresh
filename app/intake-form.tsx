@@ -1,8 +1,16 @@
 "use client";
 
-import { useRef, useState } from "react";
+import {
+  useEffect,
+  useRef,
+  useState,
+  type Dispatch,
+  type FormEvent,
+  type SetStateAction,
+} from "react";
 import Link from "next/link";
 import { useRouter } from "next/navigation";
+import { upload } from "@vercel/blob/client";
 import LegalDisclosure from "./components/legal-disclosure";
 import SignaturePad from "./components/SignaturePad";
 import {
@@ -13,9 +21,55 @@ import {
   SERVICES,
   type FlagKey,
 } from "../lib/catalog";
-import { validateIntake, type FieldErrors } from "../lib/intake-validation";
+import {
+  CA_COUNTIES,
+  DESCRIPTION_MAX,
+  MAX_ADDITIONAL_CASES,
+  RECORD_TYPES,
+  REFERRAL_SOURCES,
+  STEP_HEADINGS,
+  STEP_LABELS,
+  TERMS_TEXT,
+  YES_NO_QUESTIONS,
+  incidentYears,
+  type YesNoKey,
+} from "../lib/intake-options";
+import {
+  STEP_FIELD_KEYS,
+  errorsForStep,
+  validateIntake,
+  type AdditionalCase,
+  type FieldErrors,
+  type YesNo,
+} from "../lib/intake-validation";
+import {
+  MAX_COURT_DOCS,
+  clientUploadError,
+  contentTypeForExtension,
+  extensionOf,
+  isStoredIntakePath,
+  safeUploadBasename,
+  uploadUrlIsPublic,
+  type UploadKind,
+} from "../lib/uploads";
 
-const inputClass = "w-full rounded-md border px-3 py-2";
+const controlClass =
+  "w-full min-w-0 rounded-md border border-gray-300 px-3 py-2 text-base";
+
+const DRAFT_KEY = "mcs-intake-draft";
+
+const STEP_LABEL_LINES = [
+  ["Client", "Info"],
+  ["Case", "Info"],
+  ["Case", "Details"],
+  ["Documents"],
+  ["Referral"],
+  ["Terms", "& Sign"],
+] as const;
+
+type StoredFile = { pathname: string; name: string };
+
+type DraftCase = AdditionalCase & { id: string };
 
 function newId(): string {
   if (typeof crypto !== "undefined" && "randomUUID" in crypto) {
@@ -24,26 +78,293 @@ function newId(): string {
   return Math.random().toString(36).slice(2) + Date.now().toString(36);
 }
 
+function formatPhoneInput(value: string): string {
+  let digits = value.replace(/\D/g, "");
+  if (digits.length >= 11 && digits.startsWith("1")) digits = digits.slice(1);
+  digits = digits.slice(0, 10);
+  if (digits.length <= 3) return digits ? `(${digits}` : "";
+  if (digits.length <= 6) return `(${digits.slice(0, 3)}) ${digits.slice(3)}`;
+  return `(${digits.slice(0, 3)}) ${digits.slice(3, 6)}-${digits.slice(6)}`;
+}
+
+function emptyCase(): DraftCase {
+  return { id: newId(), caseNumber: "", county: "", year: "", recordType: "" };
+}
+
+type DraftSnapshot = {
+  step: number;
+  serviceType: string;
+  selectedState: string;
+  fullName: string;
+  phone: string;
+  email: string;
+  contactMethod: string;
+  dob: string;
+  ssn4: string;
+  recordType: string;
+  caseNumber: string;
+  countyResidence: string;
+  countyFiling: string;
+  countyConviction: string;
+  year: string;
+  caseDescription: string;
+  probationCompleted: YesNo;
+  outstandingFines: YesNo;
+  currentlyOnProbation: YesNo;
+  multipleCases: YesNo;
+  additionalCases: DraftCase[];
+  courtDocs: StoredFile[];
+  governmentId: StoredFile | null;
+  referralSource: string;
+  agreedToTerms: boolean;
+  acknowledged: boolean;
+  signature: string | null;
+  flags: Record<FlagKey, boolean>;
+  submissionId: string | null;
+};
+
+function asYesNo(value: unknown): YesNo {
+  return value === "yes" || value === "no" ? value : "";
+}
+
+function asText(value: unknown, max: number): string {
+  return typeof value === "string" ? value.slice(0, max) : "";
+}
+
+function readDraft(): DraftSnapshot | null {
+  try {
+    const raw = sessionStorage.getItem(DRAFT_KEY);
+    if (!raw) return null;
+    const data = JSON.parse(raw) as Partial<DraftSnapshot>;
+    const step = typeof data.step === "number" && data.step >= 0 && data.step <= 5 ? Math.floor(data.step) : 0;
+    const cases = Array.isArray(data.additionalCases)
+      ? data.additionalCases.slice(0, 10).flatMap((item) => {
+          if (!item || typeof item !== "object") return [];
+          const row = item as Partial<DraftCase>;
+          return [
+            {
+              id: typeof row.id === "string" && row.id ? row.id : newId(),
+              caseNumber: asText(row.caseNumber, 80),
+              county: asText(row.county, 80),
+              year: asText(row.year, 4),
+              recordType: asText(row.recordType, 40),
+            },
+          ];
+        })
+      : [];
+    const files = Array.isArray(data.courtDocs)
+      ? data.courtDocs.slice(0, 10).flatMap((item) => {
+          if (!item || typeof item !== "object") return [];
+          const file = item as Partial<StoredFile>;
+          if (typeof file.pathname !== "string" || typeof file.name !== "string") return [];
+          return [{ pathname: file.pathname.slice(0, 300), name: file.name.slice(0, 180) }];
+        })
+      : [];
+    const idFile =
+      data.governmentId &&
+      typeof data.governmentId === "object" &&
+      typeof data.governmentId.pathname === "string" &&
+      typeof data.governmentId.name === "string"
+        ? {
+            pathname: data.governmentId.pathname.slice(0, 300),
+            name: data.governmentId.name.slice(0, 180),
+          }
+        : null;
+    const flags = {} as Record<FlagKey, boolean>;
+    for (const key of FLAG_KEYS) {
+      flags[key] = Boolean(data.flags && data.flags[key]);
+    }
+    const submission =
+      typeof data.submissionId === "string" &&
+      /^[0-9a-f]{8}-[0-9a-f]{4}-[1-8][0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/i.test(
+        data.submissionId
+      )
+        ? data.submissionId
+        : null;
+    return {
+      step,
+      serviceType: asText(data.serviceType, 80),
+      selectedState: asText(data.selectedState, 40),
+      fullName: asText(data.fullName, 120),
+      phone: asText(data.phone, 20),
+      email: asText(data.email, 254),
+      contactMethod: asText(data.contactMethod, 20),
+      dob: asText(data.dob, 10),
+      ssn4: asText(data.ssn4, 4).replace(/\D/g, "").slice(0, 4),
+      recordType: asText(data.recordType, 40),
+      caseNumber: asText(data.caseNumber, 80),
+      countyResidence: asText(data.countyResidence, 80),
+      countyFiling: asText(data.countyFiling, 80),
+      countyConviction: asText(data.countyConviction, 80),
+      year: asText(data.year, 4),
+      caseDescription: asText(data.caseDescription, 5000),
+      probationCompleted: asYesNo(data.probationCompleted),
+      outstandingFines: asYesNo(data.outstandingFines),
+      currentlyOnProbation: asYesNo(data.currentlyOnProbation),
+      multipleCases: asYesNo(data.multipleCases),
+      additionalCases: cases,
+      courtDocs: files,
+      governmentId: idFile,
+      referralSource: asText(data.referralSource, 40),
+      agreedToTerms: data.agreedToTerms === true,
+      acknowledged: data.acknowledged === true,
+      signature:
+        typeof data.signature === "string" && data.signature.startsWith("data:image/png;base64,")
+          ? data.signature
+          : null,
+      flags,
+      submissionId: submission,
+    };
+  } catch {
+    return null;
+  }
+}
+
+function uploadFailureMessage(err: unknown): string {
+  if (err instanceof Error) {
+    if (
+      err.message.startsWith("That file") ||
+      err.message.startsWith("Use a PDF") ||
+      err.message.startsWith("Each file") ||
+      err.message.includes("not stored privately")
+    ) {
+      return err.message;
+    }
+  }
+  return "We couldn't upload that file. Use a PDF, JPG, PNG, or DOCX under 25 MB and try again.";
+}
+
+async function storePrivateFile(
+  file: File,
+  kind: UploadKind,
+  submissionId: string
+): Promise<StoredFile> {
+  const problem = clientUploadError(file);
+  if (problem) throw new Error(problem);
+  const basename = safeUploadBasename(file.name);
+  const contentType = contentTypeForExtension(extensionOf(basename));
+  if (!contentType) throw new Error("Use a PDF, JPG, PNG, or DOCX file.");
+  const pathname = `intake-uploads/${submissionId}/${kind}/${basename}`;
+  const blob = await upload(pathname, file, {
+    access: "private",
+    handleUploadUrl: "/api/upload",
+    contentType,
+    clientPayload: JSON.stringify({ submissionId, kind }),
+    multipart: file.size >= 5 * 1024 * 1024,
+  });
+  if (uploadUrlIsPublic(blob.url) || !isStoredIntakePath(blob.pathname, submissionId, kind)) {
+    const removed = await discardStoredFile(blob.pathname);
+    if (!removed) {
+      throw new Error(
+        "That file was not stored privately, and we couldn't remove it. Please contact support."
+      );
+    }
+    throw new Error("That file was not stored privately. Please try again.");
+  }
+  return { pathname: blob.pathname, name: file.name };
+}
+
+async function discardStoredFile(pathname: string): Promise<boolean> {
+  try {
+    const response = await fetch("/api/upload/remove", {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({ pathname }),
+    });
+    return response.ok;
+  } catch {
+    return false;
+  }
+}
+
+function FieldError({ id, message }: { id: string; message?: string }) {
+  if (!message) return null;
+  return (
+    <p id={id} className="mt-1 text-xs text-red-600">
+      {message}
+    </p>
+  );
+}
+
+function YesNoControl({
+  label,
+  value,
+  onChange,
+}: {
+  label: string;
+  value: YesNo;
+  onChange: (next: YesNo) => void;
+}) {
+  return (
+    <div className="flex flex-col gap-2 sm:flex-row sm:items-center sm:justify-between">
+      <span className="min-w-0 text-sm text-gray-800">{label}</span>
+      <div className="flex shrink-0 gap-2">
+        {(["yes", "no"] as const).map((option) => {
+          const selected = value === option;
+          return (
+            <button
+              key={option}
+              type="button"
+              aria-pressed={selected}
+              onClick={() => onChange(option)}
+              className={
+                "min-w-[70px] rounded-lg border-2 px-4 py-2 text-sm font-medium " +
+                (selected
+                  ? option === "yes"
+                    ? "border-green-600 bg-green-50 text-green-700"
+                    : "border-gray-400 bg-gray-50 text-gray-700"
+                  : "border-gray-200 bg-white text-gray-700")
+              }
+            >
+              {option === "yes" ? "Yes" : "No"}
+            </button>
+          );
+        })}
+      </div>
+    </div>
+  );
+}
+
 export default function DynamicIntakeForm() {
   const router = useRouter();
+  const panelRef = useRef<HTMLDivElement>(null);
   const summaryRef = useRef<HTMLDivElement>(null);
-  const submissionId = useRef(newId());
+  const submissionId = useRef<string | null>(null);
+  const courtDocsRef = useRef<StoredFile[]>([]);
+  const governmentIdRef = useRef<StoredFile | null>(null);
+  const uploadChain = useRef(Promise.resolve());
 
+  const [step, setStep] = useState(0);
+  const [errors, setErrors] = useState<FieldErrors>({});
   const [serviceType, setServiceType] = useState("");
-  const [acknowledged, setAcknowledged] = useState(false);
   const [selectedState, setSelectedState] = useState("");
   const [fullName, setFullName] = useState("");
-  const [dob, setDob] = useState("");
-  const [email, setEmail] = useState("");
   const [phone, setPhone] = useState("");
+  const [email, setEmail] = useState("");
   const [contactMethod, setContactMethod] = useState("");
+  const [dob, setDob] = useState("");
+  const [ssn4, setSsn4] = useState("");
+  const [recordType, setRecordType] = useState("");
   const [caseNumber, setCaseNumber] = useState("");
-  const [county, setCounty] = useState("");
+  const [countyResidence, setCountyResidence] = useState("");
+  const [countyFiling, setCountyFiling] = useState("");
+  const [countyConviction, setCountyConviction] = useState("");
   const [year, setYear] = useState("");
-  const [charge, setCharge] = useState("");
-  const [disposition, setDisposition] = useState("");
+  const [caseDescription, setCaseDescription] = useState("");
+  const [probationCompleted, setProbationCompleted] = useState<YesNo>("");
+  const [outstandingFines, setOutstandingFines] = useState<YesNo>("");
+  const [currentlyOnProbation, setCurrentlyOnProbation] = useState<YesNo>("");
+  const [multipleCases, setMultipleCases] = useState<YesNo>("");
+  const [additionalCases, setAdditionalCases] = useState<DraftCase[]>([]);
+  const [courtDocs, setCourtDocs] = useState<StoredFile[]>([]);
+  const [governmentId, setGovernmentId] = useState<StoredFile | null>(null);
+  const [uploading, setUploading] = useState(0);
+  const [uploadError, setUploadError] = useState<string | null>(null);
+  const [referralSource, setReferralSource] = useState("");
+  const [agreedToTerms, setAgreedToTerms] = useState(false);
+  const [acknowledged, setAcknowledged] = useState(false);
   const [signature, setSignature] = useState<string | null>(null);
-  const [errors, setErrors] = useState<FieldErrors>({});
+  const [signDate, setSignDate] = useState("");
   const [flags, setFlags] = useState<Record<FlagKey, boolean>>({
     warrants: false,
     pending: false,
@@ -52,14 +373,164 @@ export default function DynamicIntakeForm() {
     sexOffense: false,
     violentOffense: false,
   });
+  const [dragKind, setDragKind] = useState<UploadKind | null>(null);
+  const [draftReady, setDraftReady] = useState(false);
 
   const selectedService = SERVICES.find((service) => service.value === serviceType) ?? null;
   const showRecord = selectedState === CALIFORNIA.name;
+  const percent = Math.round((step / 5) * 100);
+  const years = incidentYears();
 
-  function handleSubmit(event: React.FormEvent) {
-    event.preventDefault();
-    const token = newId();
-    const result = validateIntake({
+  useEffect(() => {
+    setSignDate(
+      new Date().toLocaleDateString("en-US", {
+        year: "numeric",
+        month: "long",
+        day: "numeric",
+      })
+    );
+    const stored = readDraft();
+    if (stored) {
+      if (stored.step !== undefined) setStep(stored.step);
+      setServiceType(stored.serviceType);
+      setSelectedState(stored.selectedState);
+      setFullName(stored.fullName);
+      setPhone(stored.phone);
+      setEmail(stored.email);
+      setContactMethod(stored.contactMethod);
+      setDob(stored.dob);
+      setSsn4(stored.ssn4);
+      setRecordType(stored.recordType);
+      setCaseNumber(stored.caseNumber);
+      setCountyResidence(stored.countyResidence);
+      setCountyFiling(stored.countyFiling);
+      setCountyConviction(stored.countyConviction);
+      setYear(stored.year);
+      setCaseDescription(stored.caseDescription);
+      setProbationCompleted(stored.probationCompleted);
+      setOutstandingFines(stored.outstandingFines);
+      setCurrentlyOnProbation(stored.currentlyOnProbation);
+      setMultipleCases(stored.multipleCases);
+      setAdditionalCases(stored.additionalCases);
+      setCourtDocs(stored.courtDocs);
+      setGovernmentId(stored.governmentId);
+      setReferralSource(stored.referralSource);
+      setAgreedToTerms(stored.agreedToTerms);
+      setAcknowledged(stored.acknowledged);
+      setSignature(stored.signature);
+      setFlags(stored.flags);
+      if (stored.submissionId) submissionId.current = stored.submissionId;
+    }
+    setDraftReady(true);
+  }, []);
+
+  useEffect(() => {
+    if (!draftReady) return;
+    const snapshot: DraftSnapshot = {
+      step,
+      serviceType,
+      selectedState,
+      fullName,
+      phone,
+      email,
+      contactMethod,
+      dob,
+      ssn4,
+      recordType,
+      caseNumber,
+      countyResidence,
+      countyFiling,
+      countyConviction,
+      year,
+      caseDescription,
+      probationCompleted,
+      outstandingFines,
+      currentlyOnProbation,
+      multipleCases,
+      additionalCases,
+      courtDocs,
+      governmentId,
+      referralSource,
+      agreedToTerms,
+      acknowledged,
+      signature,
+      flags,
+      submissionId: submissionId.current,
+    };
+    sessionStorage.setItem(DRAFT_KEY, JSON.stringify(snapshot));
+  }, [
+    draftReady,
+    step,
+    serviceType,
+    selectedState,
+    fullName,
+    phone,
+    email,
+    contactMethod,
+    dob,
+    ssn4,
+    recordType,
+    caseNumber,
+    countyResidence,
+    countyFiling,
+    countyConviction,
+    year,
+    caseDescription,
+    probationCompleted,
+    outstandingFines,
+    currentlyOnProbation,
+    multipleCases,
+    additionalCases,
+    courtDocs,
+    governmentId,
+    referralSource,
+    agreedToTerms,
+    acknowledged,
+    signature,
+    flags,
+  ]);
+
+  useEffect(() => {
+    courtDocsRef.current = courtDocs;
+    governmentIdRef.current = governmentId;
+  }, [courtDocs, governmentId]);
+
+  useEffect(() => {
+    panelRef.current?.focus();
+    window.scrollTo({ top: 0, behavior: "smooth" });
+  }, [step]);
+
+  function ensureSubmissionId(): string {
+    if (!submissionId.current) submissionId.current = newId();
+    return submissionId.current;
+  }
+
+  function yesNoValue(key: YesNoKey): YesNo {
+    if (key === "probationCompleted") return probationCompleted;
+    if (key === "outstandingFines") return outstandingFines;
+    if (key === "currentlyOnProbation") return currentlyOnProbation;
+    return multipleCases;
+  }
+
+  function setYesNo(key: YesNoKey, value: YesNo) {
+    if (key === "probationCompleted") setProbationCompleted(value);
+    if (key === "outstandingFines") setOutstandingFines(value);
+    if (key === "currentlyOnProbation") setCurrentlyOnProbation(value);
+    if (key === "multipleCases") {
+      setMultipleCases(value);
+      if (value === "yes") {
+        setAdditionalCases((current) => (current.length ? current : [emptyCase()]));
+      }
+    }
+    setErrors((current) => {
+      const next = { ...current };
+      delete next[key];
+      return next;
+    });
+  }
+
+  function buildDraft(returnToken: string | null) {
+    return {
       serviceType,
       state: selectedState,
       fullName,
@@ -67,54 +538,282 @@ export default function DynamicIntakeForm() {
       email,
       phone,
       contactMethod,
+      ssn4,
+      recordType,
       caseNumber,
-      county,
+      countyResidence,
+      countyFiling,
+      countyConviction,
       year,
-      charge,
-      disposition,
-      signature: signature ?? "",
+      caseDescription,
+      probationCompleted,
+      outstandingFines,
+      currentlyOnProbation,
+      multipleCases,
+      additionalCases:
+        multipleCases === "yes"
+          ? additionalCases.map(({ caseNumber: number, county, year: caseYear, recordType: type }) => ({
+              caseNumber: number,
+              county,
+              year: caseYear,
+              recordType: type,
+            }))
+          : [],
+      courtDocs: courtDocs.map((file) => file.pathname),
+      governmentId: governmentId?.pathname ?? null,
+      referralSource,
+      agreedToTerms,
       acknowledged,
+      signature: signature ?? "",
+      signDate,
       flags,
-      submissionId: submissionId.current,
-      returnToken: token,
-    });
+      submissionId: ensureSubmissionId(),
+      returnToken,
+    };
+  }
 
-    if (!result.ok) {
-      setErrors(result.errors);
-      summaryRef.current?.focus();
+  function validateStep(index: number, returnToken: string | null = null): boolean {
+    const result = validateIntake(buildDraft(returnToken));
+    if (result.ok) {
+      setErrors({});
+      return true;
+    }
+    const stepErrors = errorsForStep(result.errors, index);
+    if (Object.keys(stepErrors).length === 0) {
+      setErrors({});
+      return true;
+    }
+    setErrors(stepErrors);
+    queueMicrotask(() => summaryRef.current?.focus());
+    return false;
+  }
+
+  function goNext() {
+    if (uploading > 0) {
+      setUploadError("Please wait for the upload to finish.");
       return;
     }
+    if (!validateStep(step)) return;
+    setStep((current) => Math.min(current + 1, 5));
+  }
 
-    setErrors({});
-    sessionStorage.setItem(
-      `intake:${token}`,
-      JSON.stringify({ ...result.value, signature })
-    );
+  function finish() {
+    if (uploading > 0) {
+      setUploadError("Please wait for the upload to finish.");
+      return;
+    }
+    const token = newId();
+    const result = validateIntake(buildDraft(token));
+    if (!result.ok) {
+      const firstStep = STEP_FIELD_KEYS.findIndex((keys) =>
+        keys.some((key) => result.errors[key])
+      );
+      const index = firstStep === -1 ? step : firstStep;
+      setStep(index);
+      const stepErrors = errorsForStep(result.errors, index);
+      setErrors(Object.keys(stepErrors).length ? stepErrors : result.errors);
+      queueMicrotask(() => summaryRef.current?.focus());
+      return;
+    }
+    sessionStorage.setItem(`intake:${token}`, JSON.stringify(result.value));
     router.push(`/checkout?token=${token}`);
   }
 
+  function handleSubmit(event: FormEvent) {
+    event.preventDefault();
+    if (step < 5) goNext();
+    else finish();
+  }
+
+  function enqueueUpload(work: () => Promise<void>): Promise<void> {
+    const run = uploadChain.current.then(work, work);
+    uploadChain.current = run.then(
+      () => undefined,
+      () => undefined
+    );
+    return run;
+  }
+
+  function rememberCourtDoc(stored: StoredFile): "added" | "full" | "duplicate" {
+    const current = courtDocsRef.current;
+    if (current.some((item) => item.pathname === stored.pathname)) return "duplicate";
+    if (current.length >= MAX_COURT_DOCS) return "full";
+    const next = [...current, stored];
+    courtDocsRef.current = next;
+    setCourtDocs(next);
+    return "added";
+  }
+
+  async function removeStoredFile(pathname: string, kind: UploadKind) {
+    setUploading((count) => count + 1);
+    try {
+      const removed = await discardStoredFile(pathname);
+      if (!removed) {
+        setUploadError("We couldn't remove that file. Please try again.");
+        return;
+      }
+      if (kind === "court") {
+        const next = courtDocsRef.current.filter((file) => file.pathname !== pathname);
+        courtDocsRef.current = next;
+        setCourtDocs(next);
+      } else if (governmentIdRef.current?.pathname === pathname) {
+        governmentIdRef.current = null;
+        setGovernmentId(null);
+      }
+    } finally {
+      setUploading((count) => count - 1);
+    }
+  }
+
+  async function acceptFiles(list: File[], kind: UploadKind) {
+    if (list.length === 0) return;
+    await enqueueUpload(() => storeSelectedFiles(list, kind));
+  }
+
+  async function storeSelectedFiles(list: File[], kind: UploadKind) {
+    setUploadError(null);
+    setErrors((current) => {
+      const next = { ...current };
+      delete next.courtDocs;
+      delete next.governmentId;
+      return next;
+    });
+
+    if (kind === "id") {
+      const file = list[0];
+      const problem = clientUploadError(file);
+      if (problem) {
+        setUploadError(problem);
+        return;
+      }
+      setUploading((count) => count + 1);
+      try {
+        const stored = await storePrivateFile(file, "id", ensureSubmissionId());
+        const previous = governmentIdRef.current;
+        governmentIdRef.current = stored;
+        setGovernmentId(stored);
+        if (previous && previous.pathname !== stored.pathname) {
+          const removed = await discardStoredFile(previous.pathname);
+          if (!removed) {
+            setUploadError("We couldn't remove the previous ID. Please try again.");
+          }
+        }
+      } catch (err) {
+        setUploadError(uploadFailureMessage(err));
+      } finally {
+        setUploading((count) => count - 1);
+      }
+      return;
+    }
+
+    const room = MAX_COURT_DOCS - courtDocsRef.current.length;
+    if (room <= 0) {
+      setUploadError(`You can upload up to ${MAX_COURT_DOCS} court documents.`);
+      return;
+    }
+    const batch = list.slice(0, room);
+    if (list.length > room) {
+      setUploadError(`You can upload up to ${MAX_COURT_DOCS} court documents.`);
+    }
+    for (const file of batch) {
+      const problem = clientUploadError(file);
+      if (problem) {
+        setUploadError(problem);
+        continue;
+      }
+      setUploading((count) => count + 1);
+      try {
+        const stored = await storePrivateFile(file, "court", ensureSubmissionId());
+        const outcome = rememberCourtDoc(stored);
+        if (outcome === "full") {
+          const removed = await discardStoredFile(stored.pathname);
+          setUploadError(
+            removed
+              ? `You can upload up to ${MAX_COURT_DOCS} court documents.`
+              : "We couldn't remove an extra file. Please try again."
+          );
+        }
+      } catch (err) {
+        setUploadError(uploadFailureMessage(err));
+      } finally {
+        setUploading((count) => count - 1);
+      }
+    }
+  }
+
   const errorItems = Object.entries(errors);
+  const inputBorder = (key: string) =>
+    errors[key] ? `${controlClass} border-red-500` : controlClass;
 
   return (
-    <main className="min-h-screen bg-gray-50 px-4 py-10">
-      <div className="mx-auto max-w-3xl rounded-lg bg-white p-6 shadow-md sm:p-8">
-        <h1 className="mb-6 text-center text-3xl font-extrabold text-indigo-700 sm:text-4xl">
+    <main className="min-h-screen bg-gray-50 px-4 py-6 sm:py-10">
+      <div className="mx-auto w-full max-w-3xl rounded-lg bg-white p-4 shadow-md sm:p-8">
+        <h1 className="mb-4 text-center text-3xl font-extrabold text-indigo-700 sm:mb-6 sm:text-4xl">
           Expungement Intake Form
         </h1>
-
-        <p className="mb-8 text-center text-gray-600">
+        <p className="mb-6 text-center text-gray-600">
           Your answers allow us to generate county-specific California
           record-relief paperwork.
         </p>
+        <LegalDisclosure variant="banner" className="mb-6" />
 
-        <LegalDisclosure variant="banner" className="mb-8" />
+        <nav aria-label="Form progress" className="mb-6">
+          <div className="mb-2 flex items-center justify-between gap-3">
+            <p className="text-sm font-semibold text-gray-700">Step {step + 1} of 6</p>
+            <p className="text-xs font-medium text-gray-500">{percent}% complete</p>
+          </div>
+          <div
+            className="mb-4 h-2 overflow-hidden rounded-full bg-gray-100"
+            role="progressbar"
+            aria-valuemin={0}
+            aria-valuemax={100}
+            aria-valuenow={percent}
+            aria-label="Intake progress"
+          >
+            <div
+              className="h-full rounded-full bg-green-600 transition-all duration-500"
+              style={{ width: `${percent}%` }}
+            />
+          </div>
+          <ol className="grid grid-cols-6 gap-0.5">
+            {STEP_LABELS.map((label, index) => {
+              const stateClass =
+                index === step
+                  ? "border-indigo-700 bg-indigo-700"
+                  : index < step
+                    ? "border-green-600 bg-green-600"
+                    : "border-gray-300 bg-white";
+              const labelClass =
+                index === step
+                  ? "font-semibold text-indigo-700"
+                  : index < step
+                    ? "text-green-700"
+                    : "text-gray-400";
+              return (
+                <li key={label} className="min-w-0 text-center" aria-current={index === step ? "step" : undefined}>
+                  <span
+                    className={`mx-auto block h-3.5 w-3.5 rounded-full border-2 ${stateClass}`}
+                    aria-hidden="true"
+                  />
+                  <span className={`mt-1 block text-[9px] leading-[11px] tracking-tight sm:text-[11px] sm:leading-3 ${labelClass}`}>
+                    {STEP_LABEL_LINES[index].map((line) => (
+                      <span key={line} className="block whitespace-nowrap">
+                        {line}
+                      </span>
+                    ))}
+                  </span>
+                </li>
+              );
+            })}
+          </ol>
+        </nav>
 
         {errorItems.length > 0 && (
           <div
             ref={summaryRef}
             tabIndex={-1}
             role="alert"
-            className="mb-6 rounded-md border border-red-200 bg-red-50 px-4 py-3 text-sm text-red-800"
+            className="mb-6 rounded-md border border-red-200 bg-red-50 px-4 py-3 text-sm text-red-800 outline-none"
           >
             <p className="font-semibold">Please fix the following:</p>
             <ul className="mt-2 list-disc pl-5">
@@ -129,286 +828,732 @@ export default function DynamicIntakeForm() {
           </div>
         )}
 
-        <form noValidate onSubmit={handleSubmit} className="space-y-8">
-          <fieldset id="serviceType">
-            <legend className="mb-2 block text-sm font-medium">
-              Select your service
-            </legend>
-            <div className="space-y-2">
-              {SERVICES.map((option) => (
-                <label
-                  key={option.value}
-                  className="flex cursor-pointer items-start justify-between gap-3 rounded-md border px-3 py-3"
-                >
-                  <span className="flex items-start gap-3">
-                    <input
-                      type="radio"
-                      name="serviceType"
-                      value={option.value}
-                      checked={serviceType === option.value}
-                      onChange={(event) => setServiceType(event.target.value)}
-                      className="mt-1"
-                    />
-                    <span>
-                      <span className="block font-medium">{option.label}</span>
-                      <span className="block text-sm text-gray-600">
-                        {option.description}
-                      </span>
+        <form noValidate onSubmit={handleSubmit}>
+          <div ref={panelRef} tabIndex={-1} className="outline-none">
+            <h2 className="mb-5 text-lg font-semibold text-indigo-800">
+              {STEP_HEADINGS[step]}
+            </h2>
+
+            {step === 0 && (
+              <div className="space-y-5">
+                <fieldset id="serviceType">
+                  <legend className="mb-2 block text-sm font-medium text-gray-800">
+                    Select your service *
+                  </legend>
+                  <div className="space-y-2">
+                    {SERVICES.map((option) => (
+                      <label
+                        key={option.value}
+                        className="flex cursor-pointer flex-col gap-2 rounded-md border px-3 py-3 sm:flex-row sm:items-start sm:justify-between"
+                      >
+                        <span className="flex min-w-0 items-start gap-3">
+                          <input
+                            type="radio"
+                            name="serviceType"
+                            value={option.value}
+                            checked={serviceType === option.value}
+                            onChange={(event) => setServiceType(event.target.value)}
+                            className="mt-1"
+                          />
+                          <span className="min-w-0">
+                            <span className="block font-medium">{option.label}</span>
+                            <span className="block text-sm text-gray-600">
+                              {option.description}
+                            </span>
+                          </span>
+                        </span>
+                        <span className="pl-7 text-sm font-semibold text-gray-700 sm:pl-0">
+                          ${option.fee}
+                        </span>
+                      </label>
+                    ))}
+                  </div>
+                  <FieldError id="serviceType-error" message={errors.serviceType} />
+                </fieldset>
+
+                <div id="state">
+                  <label htmlFor="state-select" className="mb-1.5 block text-sm font-medium text-gray-800">
+                    Select your state *
+                  </label>
+                  <p id="state-help" className="mb-2 text-xs text-gray-600">
+                    We currently serve California only (all 58 counties).
+                  </p>
+                  <select
+                    id="state-select"
+                    value={selectedState}
+                    onChange={(event) => setSelectedState(event.target.value)}
+                    aria-describedby="state-help"
+                    className={inputBorder("state")}
+                  >
+                    <option value="">Choose a state...</option>
+                    <option value={CALIFORNIA.name}>{CALIFORNIA.name}</option>
+                  </select>
+                  <FieldError id="state-error" message={errors.state} />
+                  {showRecord && selectedService && (
+                    <div className="mt-4 space-y-1 rounded-md bg-indigo-50 p-4">
+                      <p className="font-semibold text-indigo-700">
+                        Estimated Court Filing Fee: ${CALIFORNIA.estimatedCourtFilingFee}
+                      </p>
+                      <p className="text-sm text-gray-700">
+                        Waiver Available: {CALIFORNIA.waiverAvailable ? "Yes" : "No"}
+                      </p>
+                      <p className="text-sm text-gray-700">
+                        Service Fee ({selectedService.label}): ${selectedService.fee}
+                      </p>
+                      <p className="mt-1 border-t border-indigo-200 pt-1 font-semibold text-indigo-700">
+                        Service Fee Due Now: ${selectedService.fee}
+                      </p>
+                    </div>
+                  )}
+                </div>
+
+                <div id="fullName">
+                  <label htmlFor="full-name" className="mb-1.5 block text-sm font-medium text-gray-800">
+                    Full Legal Name *
+                  </label>
+                  <input
+                    id="full-name"
+                    type="text"
+                    autoComplete="name"
+                    value={fullName}
+                    onChange={(event) => setFullName(event.target.value)}
+                    aria-invalid={Boolean(errors.fullName)}
+                    className={inputBorder("fullName")}
+                  />
+                  <FieldError id="fullName-error" message={errors.fullName} />
+                </div>
+
+                <div id="phone">
+                  <label htmlFor="phone-input" className="mb-1.5 block text-sm font-medium text-gray-800">
+                    Phone Number *
+                  </label>
+                  <input
+                    id="phone-input"
+                    type="tel"
+                    autoComplete="tel"
+                    inputMode="tel"
+                    value={phone}
+                    onChange={(event) => setPhone(formatPhoneInput(event.target.value))}
+                    aria-invalid={Boolean(errors.phone)}
+                    className={inputBorder("phone")}
+                  />
+                  <FieldError id="phone-error" message={errors.phone} />
+                </div>
+
+                <div id="email">
+                  <label htmlFor="email-input" className="mb-1.5 block text-sm font-medium text-gray-800">
+                    Email Address *
+                  </label>
+                  <input
+                    id="email-input"
+                    type="email"
+                    autoComplete="email"
+                    spellCheck={false}
+                    value={email}
+                    onChange={(event) => setEmail(event.target.value)}
+                    aria-invalid={Boolean(errors.email)}
+                    className={inputBorder("email")}
+                  />
+                  <FieldError id="email-error" message={errors.email} />
+                </div>
+
+                <div id="contactMethod">
+                  <label htmlFor="contact-method" className="mb-1.5 block text-sm font-medium text-gray-800">
+                    Preferred Contact Method
+                  </label>
+                  <select
+                    id="contact-method"
+                    value={contactMethod}
+                    onChange={(event) => setContactMethod(event.target.value)}
+                    className={inputBorder("contactMethod")}
+                  >
+                    <option value="">Select</option>
+                    {CONTACT_METHODS.map((method) => (
+                      <option key={method} value={method}>
+                        {method}
+                      </option>
+                    ))}
+                  </select>
+                  <FieldError id="contactMethod-error" message={errors.contactMethod} />
+                </div>
+
+                <div id="dob">
+                  <label htmlFor="dob-input" className="mb-1.5 block text-sm font-medium text-gray-800">
+                    Date of Birth *
+                    <span id="dob-format" className="mt-0.5 block text-xs font-normal text-gray-600">
+                      You must be 18 or older. Format: MM/DD/YYYY
                     </span>
-                  </span>
-                  <span className="whitespace-nowrap text-sm font-semibold text-gray-700">
-                    ${option.fee}
+                  </label>
+                  <input
+                    id="dob-input"
+                    name="dob"
+                    type="date"
+                    autoComplete="bday"
+                    value={dob}
+                    onChange={(event) => setDob(event.target.value)}
+                    aria-describedby="dob-format"
+                    aria-invalid={Boolean(errors.dob)}
+                    className={inputBorder("dob")}
+                  />
+                  <FieldError id="dob-error" message={errors.dob} />
+                </div>
+
+                <div id="ssn4">
+                  <label htmlFor="ssn4-input" className="mb-1.5 block text-sm font-medium text-gray-800">
+                    Last 4 of SSN <span className="text-xs font-normal text-gray-500">(optional)</span>
+                  </label>
+                  <input
+                    id="ssn4-input"
+                    type="password"
+                    inputMode="numeric"
+                    autoComplete="off"
+                    maxLength={4}
+                    value={ssn4}
+                    onChange={(event) =>
+                      setSsn4(event.target.value.replace(/\D/g, "").slice(0, 4))
+                    }
+                    aria-invalid={Boolean(errors.ssn4)}
+                    className={inputBorder("ssn4")}
+                  />
+                  <FieldError id="ssn4-error" message={errors.ssn4} />
+                </div>
+              </div>
+            )}
+
+            {step === 1 && (
+              <div className="space-y-5">
+                <div id="recordType">
+                  <label htmlFor="record-type" className="mb-1.5 block text-sm font-medium text-gray-800">
+                    Type of Record
+                  </label>
+                  <select
+                    id="record-type"
+                    value={recordType}
+                    onChange={(event) => setRecordType(event.target.value)}
+                    className={inputBorder("recordType")}
+                  >
+                    <option value="">Select</option>
+                    {RECORD_TYPES.map((type) => (
+                      <option key={type} value={type}>
+                        {type}
+                      </option>
+                    ))}
+                  </select>
+                  <FieldError id="recordType-error" message={errors.recordType} />
+                </div>
+                <div id="caseNumber">
+                  <label htmlFor="case-number" className="mb-1.5 block text-sm font-medium text-gray-800">
+                    Case Number
+                  </label>
+                  <input
+                    id="case-number"
+                    type="text"
+                    spellCheck={false}
+                    value={caseNumber}
+                    onChange={(event) => setCaseNumber(event.target.value)}
+                    className={inputBorder("caseNumber")}
+                  />
+                  <FieldError id="caseNumber-error" message={errors.caseNumber} />
+                </div>
+                <CountySelect
+                  id="countyResidence"
+                  inputId="county-residence"
+                  label="County of Residence *"
+                  value={countyResidence}
+                  error={errors.countyResidence}
+                  onChange={setCountyResidence}
+                />
+                <CountySelect
+                  id="countyFiling"
+                  inputId="county-filing"
+                  label="County of Filing *"
+                  value={countyFiling}
+                  error={errors.countyFiling}
+                  onChange={setCountyFiling}
+                />
+                <CountySelect
+                  id="countyConviction"
+                  inputId="county-conviction"
+                  label="County of Conviction"
+                  value={countyConviction}
+                  error={errors.countyConviction}
+                  onChange={setCountyConviction}
+                />
+                <div id="year">
+                  <label htmlFor="year-input" className="mb-1.5 block text-sm font-medium text-gray-800">
+                    Approximate Year of Incident
+                  </label>
+                  <select
+                    id="year-input"
+                    value={year}
+                    onChange={(event) => setYear(event.target.value)}
+                    className={inputBorder("year")}
+                  >
+                    <option value="">Select Year</option>
+                    {years.map((value) => (
+                      <option key={value} value={String(value)}>
+                        {value}
+                      </option>
+                    ))}
+                  </select>
+                  <FieldError id="year-error" message={errors.year} />
+                </div>
+              </div>
+            )}
+
+            {step === 2 && (
+              <div className="space-y-5">
+                <div id="caseDescription">
+                  <label htmlFor="case-description" className="mb-1.5 block text-sm font-medium text-gray-800">
+                    Describe the incident or case
+                  </label>
+                  <textarea
+                    id="case-description"
+                    maxLength={DESCRIPTION_MAX}
+                    value={caseDescription}
+                    onChange={(event) => setCaseDescription(event.target.value)}
+                    className={`${inputBorder("caseDescription")} min-h-[120px]`}
+                  />
+                  <div className="text-right text-xs text-gray-500">
+                    <span>{caseDescription.length}</span> / 5,000
+                  </div>
+                  <FieldError id="caseDescription-error" message={errors.caseDescription} />
+                </div>
+                <div className="space-y-4">
+                  {YES_NO_QUESTIONS.map((question) => (
+                    <div key={question.key} id={question.key}>
+                      <YesNoControl
+                        label={question.label}
+                        value={yesNoValue(question.key)}
+                        onChange={(value) => setYesNo(question.key, value)}
+                      />
+                    </div>
+                  ))}
+                </div>
+                {multipleCases === "yes" && (
+                  <div id="additionalCases">
+                    <div className="mb-3 flex flex-wrap items-center justify-between gap-2">
+                      <h3 className="text-sm font-semibold text-gray-800">Additional Cases</h3>
+                      <button
+                        type="button"
+                        onClick={() =>
+                          setAdditionalCases((current) =>
+                            current.length >= MAX_ADDITIONAL_CASES
+                              ? current
+                              : [...current, emptyCase()]
+                          )
+                        }
+                        className="rounded-lg border border-green-600 px-3 py-1.5 text-xs font-medium text-green-700"
+                      >
+                        Add Case
+                      </button>
+                    </div>
+                    <div className="space-y-4">
+                      {additionalCases.map((item, index) => (
+                        <div key={item.id} className="space-y-3 rounded-xl bg-gray-50 p-4">
+                          <input
+                            aria-label={`Additional case ${index + 1} case number`}
+                            placeholder="Case Number"
+                            value={item.caseNumber}
+                            onChange={(event) =>
+                              updateCase(setAdditionalCases, item.id, {
+                                caseNumber: event.target.value,
+                              })
+                            }
+                            className={controlClass}
+                          />
+                          <select
+                            aria-label={`Additional case ${index + 1} county`}
+                            value={item.county}
+                            onChange={(event) =>
+                              updateCase(setAdditionalCases, item.id, {
+                                county: event.target.value,
+                              })
+                            }
+                            className={controlClass}
+                          >
+                            <option value="">Select County</option>
+                            {CA_COUNTIES.map((county) => (
+                              <option key={county} value={county}>
+                                {county}
+                              </option>
+                            ))}
+                          </select>
+                          <input
+                            aria-label={`Additional case ${index + 1} year`}
+                            placeholder="Year"
+                            inputMode="numeric"
+                            maxLength={4}
+                            value={item.year}
+                            onChange={(event) =>
+                              updateCase(setAdditionalCases, item.id, {
+                                year: event.target.value.replace(/\D/g, "").slice(0, 4),
+                              })
+                            }
+                            className={controlClass}
+                          />
+                          <select
+                            aria-label={`Additional case ${index + 1} record type`}
+                            value={item.recordType}
+                            onChange={(event) =>
+                              updateCase(setAdditionalCases, item.id, {
+                                recordType: event.target.value,
+                              })
+                            }
+                            className={controlClass}
+                          >
+                            <option value="">Record Type</option>
+                            {RECORD_TYPES.map((type) => (
+                              <option key={type} value={type}>
+                                {type}
+                              </option>
+                            ))}
+                          </select>
+                          <button
+                            type="button"
+                            onClick={() =>
+                              setAdditionalCases((current) =>
+                                current.filter((row) => row.id !== item.id)
+                              )
+                            }
+                            className="text-xs text-red-600"
+                          >
+                            Remove
+                          </button>
+                        </div>
+                      ))}
+                    </div>
+                    <FieldError id="additionalCases-error" message={errors.additionalCases} />
+                  </div>
+                )}
+                <fieldset id="flags">
+                  <legend className="mb-3 text-sm font-semibold text-gray-800">
+                    Eligibility flags
+                  </legend>
+                  {FLAG_KEYS.map((key) => (
+                    <label key={key} className="mb-2 flex items-start gap-3 text-sm text-gray-800">
+                      <input
+                        type="checkbox"
+                        checked={flags[key]}
+                        onChange={() =>
+                          setFlags((previous) => ({ ...previous, [key]: !previous[key] }))
+                        }
+                        className="mt-0.5"
+                      />
+                      <span>{FLAG_LABELS[key]}</span>
+                    </label>
+                  ))}
+                  <FieldError id="flags-error" message={errors.flags} />
+                </fieldset>
+              </div>
+            )}
+
+            {step === 3 && (
+              <div className="space-y-6">
+                <UploadZone
+                  id="courtDocs"
+                  title="Court Documents"
+                  optional
+                  hint="Drag & drop files here or click to browse"
+                  detail="PDF, JPG, PNG, DOCX - Max 25MB each"
+                  multiple
+                  dragging={dragKind === "court"}
+                  onDrag={(active) => setDragKind(active ? "court" : null)}
+                  onPick={(files) => void acceptFiles(files, "court")}
+                  error={errors.courtDocs}
+                />
+                <FileList
+                  files={courtDocs}
+                  onRemove={(pathname) => void removeStoredFile(pathname, "court")}
+                />
+                <UploadZone
+                  id="governmentId"
+                  title="Government-Issued ID"
+                  optional
+                  hint="Drag & drop file or click to browse"
+                  detail="Single file - PDF, JPG, PNG, DOCX"
+                  multiple={false}
+                  dragging={dragKind === "id"}
+                  onDrag={(active) => setDragKind(active ? "id" : null)}
+                  onPick={(files) => void acceptFiles(files, "id")}
+                  error={errors.governmentId}
+                />
+                <FileList
+                  files={governmentId ? [governmentId] : []}
+                  onRemove={(pathname) => void removeStoredFile(pathname, "id")}
+                />
+                {uploading > 0 && (
+                  <p className="text-sm text-gray-600" role="status">
+                    Uploading…
+                  </p>
+                )}
+                {uploadError && (
+                  <p role="alert" className="text-sm text-red-600">
+                    {uploadError}
+                  </p>
+                )}
+              </div>
+            )}
+
+            {step === 4 && (
+              <div id="referralSource">
+                <label htmlFor="referral-source" className="mb-1.5 block text-sm font-medium text-gray-800">
+                  How did you hear about My-Clean-Slate?
+                </label>
+                <select
+                  id="referral-source"
+                  value={referralSource}
+                  onChange={(event) => setReferralSource(event.target.value)}
+                  className={inputBorder("referralSource")}
+                >
+                  <option value="">Select</option>
+                  {REFERRAL_SOURCES.map((source) => (
+                    <option key={source} value={source}>
+                      {source}
+                    </option>
+                  ))}
+                </select>
+                <FieldError id="referralSource-error" message={errors.referralSource} />
+              </div>
+            )}
+
+            {step === 5 && (
+              <div className="space-y-5">
+                <div className="max-h-40 overflow-y-auto rounded-xl border border-gray-200 bg-gray-50 p-4 text-sm leading-relaxed text-gray-700">
+                  {TERMS_TEXT}
+                </div>
+                <div id="agreedToTerms">
+                  <label className="flex items-start gap-3 text-sm text-gray-800">
+                    <input
+                      type="checkbox"
+                      checked={agreedToTerms}
+                      onChange={(event) => setAgreedToTerms(event.target.checked)}
+                      className="mt-0.5"
+                    />
+                    <span>I have read and agree to the Terms & Conditions above. *</span>
+                  </label>
+                  <FieldError id="agreedToTerms-error" message={errors.agreedToTerms} />
+                </div>
+                <div id="signature">
+                  <h3 className="mb-1.5 text-sm font-medium text-gray-800">Electronic Signature *</h3>
+                  <p id="signature-help" className="mb-3 text-sm text-gray-600">
+                    Sign below using your mouse or finger. A keyboard-only signature is not available on this form.
+                  </p>
+                  <SignaturePad value={signature} onChange={setSignature} />
+                  <FieldError id="signature-error" message={errors.signature} />
+                </div>
+                <div>
+                  <label htmlFor="sign-date" className="mb-1.5 block text-sm font-medium text-gray-800">
+                    Date
+                  </label>
+                  <input
+                    id="sign-date"
+                    type="text"
+                    readOnly
+                    value={signDate}
+                    className={`${controlClass} bg-gray-50`}
+                  />
+                </div>
+                <label id="acknowledged" className="flex items-start gap-3 text-sm text-gray-700">
+                  <input
+                    type="checkbox"
+                    checked={acknowledged}
+                    onChange={(event) => setAcknowledged(event.target.checked)}
+                    className="mt-1"
+                  />
+                  <span>
+                    I understand that My-Clean-Slate is an automated document
+                    generation system, not a law firm; that it does not provide
+                    legal advice; and that no attorney-client relationship is
+                    created. I have read the{" "}
+                    <Link href="/terms" className="underline" target="_blank" rel="noopener noreferrer">
+                      Terms of Service
+                      <span className="sr-only"> (opens in a new tab)</span>
+                    </Link>{" "}
+                    and{" "}
+                    <Link href="/privacy" className="underline" target="_blank" rel="noopener noreferrer">
+                      Privacy Policy
+                      <span className="sr-only"> (opens in a new tab)</span>
+                    </Link>
+                    .
                   </span>
                 </label>
-              ))}
-            </div>
-          </fieldset>
-
-          <div id="state">
-            <label htmlFor="state-select" className="mb-2 block text-sm font-medium">
-              Select your state
-            </label>
-            <p className="mb-2 text-xs text-gray-600">
-              We currently serve California only (all 58 counties).
-            </p>
-            <select
-              id="state-select"
-              value={selectedState}
-              onChange={(event) => setSelectedState(event.target.value)}
-              className={inputClass}
-            >
-              <option value="">Choose a state...</option>
-              <option value={CALIFORNIA.name}>{CALIFORNIA.name}</option>
-            </select>
-            {showRecord && selectedService && (
-              <div className="mt-4 space-y-1 rounded-md bg-indigo-50 p-4">
-                <p className="font-semibold text-indigo-700">
-                  Estimated Court Filing Fee: ${CALIFORNIA.estimatedCourtFilingFee}
-                </p>
-                <p className="text-sm text-gray-700">
-                  Waiver Available: {CALIFORNIA.waiverAvailable ? "Yes" : "No"}
-                </p>
-                <p className="text-sm text-gray-700">
-                  Service Fee ({selectedService.label}): ${selectedService.fee}
-                </p>
-                <p className="mt-1 border-t border-indigo-200 pt-1 font-semibold text-indigo-700">
-                  Service Fee Due Now: ${selectedService.fee}
-                </p>
+                <FieldError id="acknowledged-error" message={errors.acknowledged} />
               </div>
             )}
           </div>
 
-          <div className="space-y-4">
-            <h2 className="text-xl font-bold text-gray-800">Personal Information</h2>
-            <div id="fullName">
-              <label htmlFor="full-name" className="mb-1 block text-sm font-medium text-gray-700">
-                Full legal name
-              </label>
-              <input
-                id="full-name"
-                type="text"
-                autoComplete="name"
-                value={fullName}
-                onChange={(event) => setFullName(event.target.value)}
-                className={inputClass}
-              />
-            </div>
-            <div id="dob">
-              <label htmlFor="dob-input" className="mb-1 block text-sm font-medium text-gray-700">
-                Date of birth
-                <span id="dob-format" className="block text-xs font-normal text-gray-600">
-                  You must be 18 or older. Format: MM/DD/YYYY
-                </span>
-              </label>
-              <input
-                id="dob-input"
-                name="dob"
-                type="date"
-                autoComplete="bday"
-                value={dob}
-                onChange={(event) => setDob(event.target.value)}
-                aria-describedby="dob-format"
-                className={inputClass}
-              />
-            </div>
-            <div id="email">
-              <label htmlFor="email-input" className="mb-1 block text-sm font-medium text-gray-700">
-                Email address
-              </label>
-              <input
-                id="email-input"
-                type="email"
-                autoComplete="email"
-                spellCheck={false}
-                value={email}
-                onChange={(event) => setEmail(event.target.value)}
-                className={inputClass}
-              />
-            </div>
-            <div id="phone">
-              <label htmlFor="phone-input" className="mb-1 block text-sm font-medium text-gray-700">
-                Phone number
-              </label>
-              <input
-                id="phone-input"
-                type="tel"
-                autoComplete="tel"
-                value={phone}
-                onChange={(event) => setPhone(event.target.value)}
-                className={inputClass}
-              />
-            </div>
-            <div id="contactMethod">
-              <label htmlFor="contact-method" className="mb-1 block text-sm font-medium text-gray-700">
-                Preferred contact method
-              </label>
-              <select
-                id="contact-method"
-                value={contactMethod}
-                onChange={(event) => setContactMethod(event.target.value)}
-                className={inputClass}
+          <div className="mt-8 flex items-center justify-between gap-3 border-t border-gray-100 pt-5">
+            {step > 0 ? (
+              <button
+                type="button"
+                onClick={() => setStep((current) => Math.max(current - 1, 0))}
+                className="rounded-xl border-2 border-indigo-800 px-4 py-2.5 text-sm font-semibold text-indigo-800 sm:px-5 sm:text-base"
               >
-                <option value="">Select one</option>
-                {CONTACT_METHODS.map((method) => (
-                  <option key={method} value={method}>
-                    {method}
-                  </option>
-                ))}
-              </select>
-            </div>
+                Back
+              </button>
+            ) : (
+              <span />
+            )}
+            {step < 5 ? (
+              <button
+                type="submit"
+                className="rounded-xl bg-indigo-800 px-4 py-2.5 text-sm font-semibold text-white sm:px-6 sm:text-base"
+              >
+                Next
+              </button>
+            ) : (
+              <button
+                type="submit"
+                className="rounded-xl bg-green-600 px-4 py-2.5 text-sm font-semibold text-white shadow hover:bg-green-700 focus-visible:outline focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-green-800 sm:px-6 sm:text-base"
+              >
+                Continue to Checkout
+              </button>
+            )}
           </div>
-
-          {showRecord && (
-            <div className="space-y-4">
-              <h2 className="text-xl font-bold text-gray-800">Record Details</h2>
-              <div id="caseNumber">
-                <label htmlFor="case-number" className="mb-1 block text-sm font-medium text-gray-700">
-                  Case number
-                </label>
-                <input
-                  id="case-number"
-                  type="text"
-                  spellCheck={false}
-                  value={caseNumber}
-                  onChange={(event) => setCaseNumber(event.target.value)}
-                  className={inputClass}
-                />
-              </div>
-              <div id="county">
-                <label htmlFor="county-input" className="mb-1 block text-sm font-medium text-gray-700">
-                  County of conviction
-                </label>
-                <input
-                  id="county-input"
-                  type="text"
-                  value={county}
-                  onChange={(event) => setCounty(event.target.value)}
-                  className={inputClass}
-                />
-              </div>
-              <div id="year">
-                <label htmlFor="year-input" className="mb-1 block text-sm font-medium text-gray-700">
-                  Year of conviction
-                </label>
-                <input
-                  id="year-input"
-                  type="number"
-                  inputMode="numeric"
-                  min={1900}
-                  max={new Date().getFullYear()}
-                  value={year}
-                  onChange={(event) => setYear(event.target.value)}
-                  className={inputClass}
-                />
-              </div>
-              <div id="charge">
-                <label htmlFor="charge-input" className="mb-1 block text-sm font-medium text-gray-700">
-                  Charge
-                </label>
-                <input
-                  id="charge-input"
-                  type="text"
-                  value={charge}
-                  onChange={(event) => setCharge(event.target.value)}
-                  className={inputClass}
-                />
-              </div>
-              <div id="disposition">
-                <label htmlFor="disposition-input" className="mb-1 block text-sm font-medium text-gray-700">
-                  Disposition <span className="font-normal text-gray-600">(optional)</span>
-                </label>
-                <input
-                  id="disposition-input"
-                  type="text"
-                  value={disposition}
-                  onChange={(event) => setDisposition(event.target.value)}
-                  className={inputClass}
-                />
-              </div>
-            </div>
-          )}
-
-          {showRecord && (
-            <fieldset id="flags">
-              <legend className="mb-4 text-xl font-bold text-gray-800">
-                Eligibility flags
-              </legend>
-              {FLAG_KEYS.map((key) => (
-                <label key={key} className="mb-2 flex items-center gap-3">
-                  <input
-                    type="checkbox"
-                    checked={flags[key]}
-                    onChange={() =>
-                      setFlags((previous) => ({ ...previous, [key]: !previous[key] }))
-                    }
-                  />
-                  <span>{FLAG_LABELS[key]}</span>
-                </label>
-              ))}
-            </fieldset>
-          )}
-
-          <div id="signature">
-            <h2 className="mb-4 text-xl font-bold text-gray-800">Electronic signature</h2>
-            <p id="signature-help" className="mb-3 text-sm text-gray-600">
-              Sign below using your mouse or finger. A keyboard-only signature is not available on this form.
-            </p>
-            <SignaturePad onChange={setSignature} />
-          </div>
-
-          <label id="acknowledged" className="flex items-start gap-3 text-sm text-gray-700">
-            <input
-              type="checkbox"
-              checked={acknowledged}
-              onChange={(event) => setAcknowledged(event.target.checked)}
-              className="mt-1"
-            />
-            <span>
-              I understand that My-Clean-Slate is an automated document
-              generation system, not a law firm; that it does not provide
-              legal advice; and that no attorney-client relationship is
-              created. I have read the{" "}
-              <Link href="/terms" className="underline" target="_blank" rel="noopener noreferrer">
-                Terms of Service
-                <span className="sr-only"> (opens in a new tab)</span>
-              </Link>{" "}
-              and{" "}
-              <Link href="/privacy" className="underline" target="_blank" rel="noopener noreferrer">
-                Privacy Policy
-                <span className="sr-only"> (opens in a new tab)</span>
-              </Link>
-              .
-            </span>
-          </label>
-
-          <button
-            type="submit"
-            className="w-full rounded-lg bg-green-600 px-6 py-3 font-semibold text-white shadow hover:bg-green-700 focus-visible:outline focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-green-800"
-          >
-            Continue to Checkout
-          </button>
         </form>
       </div>
     </main>
+  );
+}
+
+function updateCase(
+  setCases: Dispatch<SetStateAction<DraftCase[]>>,
+  id: string,
+  patch: Partial<DraftCase>
+) {
+  setCases((current) =>
+    current.map((row) => (row.id === id ? { ...row, ...patch } : row))
+  );
+}
+
+function CountySelect({
+  id,
+  inputId,
+  label,
+  value,
+  error,
+  onChange,
+}: {
+  id: string;
+  inputId: string;
+  label: string;
+  value: string;
+  error?: string;
+  onChange: (value: string) => void;
+}) {
+  return (
+    <div id={id} className="min-w-0">
+      <label htmlFor={inputId} className="mb-1.5 block text-sm font-medium text-gray-800">
+        {label}
+      </label>
+      <select
+        id={inputId}
+        value={value}
+        onChange={(event) => onChange(event.target.value)}
+        aria-invalid={Boolean(error)}
+        className={error ? `${controlClass} border-red-500` : controlClass}
+      >
+        <option value="">Select County</option>
+        {CA_COUNTIES.map((county) => (
+          <option key={county} value={county}>
+            {county}
+          </option>
+        ))}
+      </select>
+      <FieldError id={`${id}-error`} message={error} />
+    </div>
+  );
+}
+
+function UploadZone({
+  id,
+  title,
+  optional,
+  hint,
+  detail,
+  multiple,
+  dragging,
+  onDrag,
+  onPick,
+  error,
+}: {
+  id: string;
+  title: string;
+  optional?: boolean;
+  hint: string;
+  detail: string;
+  multiple: boolean;
+  dragging: boolean;
+  onDrag: (active: boolean) => void;
+  onPick: (files: File[]) => void;
+  error?: string;
+}) {
+  return (
+    <div id={id} className="min-w-0">
+      <p className="mb-1.5 text-sm font-medium text-gray-800">
+        {title}{" "}
+        {optional ? <span className="text-xs font-normal text-gray-500">(optional)</span> : null}
+      </p>
+      <label
+        className={
+          "block cursor-pointer rounded-xl border-2 border-dashed px-4 py-8 text-center " +
+          (dragging ? "border-green-600 bg-green-50" : "border-gray-300 bg-gray-50")
+        }
+        onDragOver={(event) => {
+          event.preventDefault();
+          onDrag(true);
+        }}
+        onDragLeave={() => onDrag(false)}
+        onDrop={(event) => {
+          event.preventDefault();
+          onDrag(false);
+          onPick(Array.from(event.dataTransfer.files));
+        }}
+      >
+        <span className="block text-sm font-medium text-gray-600">{hint}</span>
+        <span className="mt-1 block text-xs text-gray-500">{detail}</span>
+        <input
+          type="file"
+          className="sr-only"
+          multiple={multiple}
+          accept=".pdf,.jpg,.jpeg,.png,.docx"
+          onChange={(event) => {
+            onPick(Array.from(event.target.files ?? []));
+            event.target.value = "";
+          }}
+        />
+      </label>
+      <FieldError id={`${id}-error`} message={error} />
+    </div>
+  );
+}
+
+function FileList({
+  files,
+  onRemove,
+}: {
+  files: StoredFile[];
+  onRemove: (pathname: string) => void;
+}) {
+  if (files.length === 0) return null;
+  return (
+    <ul className="space-y-1.5">
+      {files.map((file) => (
+        <li
+          key={file.pathname}
+          className="flex items-center justify-between gap-3 rounded-lg bg-gray-50 px-3 py-2 text-sm"
+        >
+          <span className="min-w-0 break-all">{file.name}</span>
+          <button
+            type="button"
+            onClick={() => onRemove(file.pathname)}
+            className="shrink-0 text-xs text-red-600"
+          >
+            Remove
+          </button>
+        </li>
+      ))}
+    </ul>
   );
 }

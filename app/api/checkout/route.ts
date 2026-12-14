@@ -1,8 +1,11 @@
+import { createHash, randomUUID } from "node:crypto";
 import { NextRequest, NextResponse } from "next/server";
 import { Client } from "@notionhq/client";
-import { put } from "@vercel/blob";
+import { del, head, put } from "@vercel/blob";
+import { deleteBlobWithRetry } from "../../../lib/blob-delete";
 import Stripe from "stripe";
 import { CALIFORNIA, serviceByType } from "../../../lib/catalog";
+import { filingAnswers, intakeBlocks, type IntakeBlock } from "../../../lib/intake-record";
 import {
   decodeSignaturePng,
   validateIntake,
@@ -11,9 +14,16 @@ import {
 import { browserCorsHeaders, isAllowedBrowserOrigin } from "../../../lib/origin";
 import { clientAddress, createRateLimiter } from "../../../lib/rate-limit";
 import { siteOrigin } from "../../../lib/site";
+import {
+  MAX_UPLOAD_BYTES,
+  isAllowedContentType,
+  isPrivateBlobUrl,
+  uploadUrlIsPublic,
+} from "../../../lib/uploads";
 
 export const runtime = "nodejs";
 export const dynamic = "force-dynamic";
+export const maxDuration = 60;
 
 const checkoutLimiter = createRateLimiter(8, 10 * 60 * 1000);
 
@@ -26,6 +36,7 @@ type CheckoutResult = {
 
 const successCache = new Map<string, CheckoutResult & { expires: number }>();
 const inflight = new Map<string, Promise<CheckoutResult>>();
+const savedIntakes = new Map<string, { recordId: string; expires: number }>();
 
 function json(req: NextRequest, body: CheckoutBody, status: number) {
   return NextResponse.json(body, {
@@ -60,6 +71,14 @@ function serviceToken(): string | null {
   return primary || legacy || null;
 }
 
+function cacheKey(intake: ValidIntake): string | null {
+  if (!intake.submissionId) return null;
+  const { signature, ssn4, returnToken: _returnToken, ...rest } = intake;
+  const signatureMark = createHash("sha256").update(signature).digest("hex").slice(0, 16);
+  const ssnMark = ssn4 ? createHash("sha256").update(ssn4).digest("hex").slice(0, 16) : "";
+  return `${intake.submissionId}|${signatureMark}|${ssnMark}|${JSON.stringify(rest)}`;
+}
+
 async function fetchWithTimeout(
   url: string,
   init: RequestInit,
@@ -77,7 +96,8 @@ async function fetchWithTimeout(
 /**
  * Best-effort sync. County routing often returns 422 until real court data
  * is entered on the backend, and that must not block a paid intake.
- * Failures are logged without response bodies, which can echo client PII.
+ * The answers object can contain the last 4 of an SSN. Log only the error
+ * name so that value is never written to logs.
  */
 async function syncToFilingEngine(params: {
   recordId: string;
@@ -98,6 +118,7 @@ async function syncToFilingEngine(params: {
     "X-Service-Token": token,
   };
   const { intake, recordId, signaturePath } = params;
+  const answers = filingAnswers(intake, { notionRecordId: recordId, signaturePath });
 
   let intakeId: number | null = null;
   try {
@@ -108,21 +129,7 @@ async function syncToFilingEngine(params: {
         name: intake.fullName,
         email: intake.email,
         phone: intake.phone,
-        answers: {
-          notionRecordId: recordId,
-          serviceType: intake.serviceType,
-          state: intake.state,
-          county: intake.county,
-          caseNumber: intake.caseNumber,
-          year: intake.year,
-          charge: intake.charge,
-          disposition: intake.disposition,
-          dob: intake.dob,
-          contactMethod: intake.contactMethod,
-          flags: intake.flags,
-          signaturePath,
-          submissionId: intake.submissionId,
-        },
+        answers,
       }),
     });
     if (res.status >= 300 && res.status < 400) {
@@ -140,7 +147,10 @@ async function syncToFilingEngine(params: {
     }
     intakeId = created.id;
   } catch (err) {
-    console.error("[checkout] Filing engine /intake/ error:", err);
+    console.error(
+      "[checkout] Filing engine /intake/ error:",
+      err instanceof Error ? err.name : "unknown"
+    );
     return;
   }
 
@@ -164,7 +174,55 @@ async function syncToFilingEngine(params: {
       );
     }
   } catch (err) {
-    console.error("[checkout] Filing engine /filing/ error:", err);
+    console.error(
+      "[checkout] Filing engine /filing/ error:",
+      err instanceof Error ? err.name : "unknown"
+    );
+  }
+}
+
+function richText(value: string) {
+  const content = (value.trim() || "Not provided").slice(0, 2000);
+  return { rich_text: [{ text: { content } }] };
+}
+
+function notionBlock(block: IntakeBlock) {
+  const rich_text = [{ type: "text" as const, text: { content: block.text } }];
+  if (block.type === "heading_2") {
+    return { object: "block" as const, type: "heading_2" as const, heading_2: { rich_text } };
+  }
+  if (block.type === "bulleted_list_item") {
+    return {
+      object: "block" as const,
+      type: "bulleted_list_item" as const,
+      bulleted_list_item: { rich_text },
+    };
+  }
+  return { object: "block" as const, type: "paragraph" as const, paragraph: { rich_text } };
+}
+
+async function storedFileProblem(pathname: string): Promise<string | null> {
+  try {
+    const meta = await head(pathname);
+    if (uploadUrlIsPublic(meta.url)) {
+      const removed = await deleteBlobWithRetry(pathname, (target) => del(target));
+      if (!removed) {
+        console.error("[checkout] Public upload is still stored:", pathname);
+      }
+      return "An uploaded file was not stored privately. Please upload it again.";
+    }
+    if (!isPrivateBlobUrl(meta.url) || meta.pathname !== pathname) {
+      return "An uploaded file was not stored privately. Please upload it again.";
+    }
+    if (meta.size <= 0 || meta.size > MAX_UPLOAD_BYTES) {
+      return "Each file must be 25 MB or smaller.";
+    }
+    if (!isAllowedContentType(meta.contentType)) {
+      return "Use a PDF, JPG, PNG, or DOCX file.";
+    }
+    return null;
+  } catch {
+    return "We couldn't find an uploaded file. Please upload it again.";
   }
 }
 
@@ -195,10 +253,52 @@ async function createCheckout(intake: ValidIntake): Promise<CheckoutResult> {
     return { status: 422, body: { error: signature.message } };
   }
 
+  const uploads = [
+    ...intake.courtDocs,
+    ...(intake.governmentId ? [intake.governmentId] : []),
+  ];
+  for (const pathname of uploads) {
+    const problem = await storedFileProblem(pathname);
+    if (problem) return { status: 422, body: { error: problem } };
+  }
+
+  const key = cacheKey(intake);
+  const saved = key ? savedIntakes.get(key) : undefined;
+  if (saved && saved.expires > Date.now()) {
+    return openStripeSession(intake, service.fee, saved.recordId);
+  }
+
   const activeFlags = Object.entries(intake.flags)
     .filter(([, value]) => value)
     .map(([key]) => key)
     .join(", ");
+
+  let signaturePath: string;
+  try {
+    const signatureKey = intake.submissionId ?? randomUUID();
+    const blob = await put(`signatures/${signatureKey}.png`, signature.bytes, {
+      access: "private",
+      contentType: "image/png",
+      addRandomSuffix: true,
+    });
+    if (!isPrivateBlobUrl(blob.url)) {
+      const removed = await deleteBlobWithRetry(blob.pathname, (target) => del(target));
+      if (!removed) {
+        console.error("[checkout] Public signature is still stored:", blob.pathname);
+      }
+      return {
+        status: 502,
+        body: { error: "We couldn't securely save your signature. Please try again." },
+      };
+    }
+    signaturePath = blob.pathname;
+  } catch (err) {
+    console.error("[checkout] Private signature upload failed", err);
+    return {
+      status: 502,
+      body: { error: "We couldn't securely save your signature. Please try again." },
+    };
+  }
 
   let recordId: string;
   try {
@@ -210,13 +310,11 @@ async function createCheckout(intake: ValidIntake): Promise<CheckoutResult> {
         Phone: { phone_number: intake.phone },
         State: { select: { name: intake.state } },
         DOB: { date: { start: intake.dob } },
-        "Case Number": { rich_text: [{ text: { content: intake.caseNumber } }] },
-        County: { rich_text: [{ text: { content: intake.county } }] },
-        Year: { rich_text: [{ text: { content: intake.year } }] },
-        Charge: { rich_text: [{ text: { content: intake.charge } }] },
-        Disposition: {
-          rich_text: [{ text: { content: intake.disposition || "Not provided" } }],
-        },
+        "Case Number": richText(intake.caseNumber),
+        County: richText(intake.county),
+        Year: richText(intake.year),
+        Charge: richText(intake.recordType),
+        Disposition: richText(""),
         "Service Type": { select: { name: intake.serviceType } },
         "Service Fee": { number: service.fee },
         "Filing Fee": { number: CALIFORNIA.estimatedCourtFilingFee },
@@ -224,34 +322,34 @@ async function createCheckout(intake: ValidIntake): Promise<CheckoutResult> {
         Flags: { rich_text: [{ text: { content: activeFlags || "None" } }] },
         "Payment Status": { select: { name: "Pending" } },
       },
+      children: intakeBlocks(intake, signaturePath).map(notionBlock),
     });
     recordId = page.id;
   } catch (err) {
     console.error("[checkout] Notion write failed", err);
+    const removed = await deleteBlobWithRetry(signaturePath, (target) => del(target));
+    if (!removed) {
+      console.error("[checkout] Signature blob remains after a failed save:", signaturePath);
+    }
     return {
       status: 502,
       body: { error: "We couldn't save your intake. Please try again shortly." },
     };
   }
 
-  let signaturePath: string;
-  try {
-    const blob = await put(`signatures/${recordId}.png`, signature.bytes, {
-      access: "private",
-      contentType: "image/png",
-      addRandomSuffix: true,
-    });
-    signaturePath = blob.pathname;
-  } catch (err) {
-    console.error("[checkout] Private signature upload failed", err);
-    return {
-      status: 502,
-      body: { error: "We couldn't securely save your signature. Please try again." },
-    };
+  if (key) {
+    savedIntakes.set(key, { recordId, expires: Date.now() + 15 * 60 * 1000 });
   }
 
   await syncToFilingEngine({ recordId, intake, signaturePath });
+  return openStripeSession(intake, service.fee, recordId);
+}
 
+async function openStripeSession(
+  intake: ValidIntake,
+  fee: number,
+  recordId: string
+): Promise<CheckoutResult> {
   try {
     const origin = siteOrigin();
     const tokenQuery = intake.returnToken
@@ -266,7 +364,7 @@ async function createCheckout(intake: ValidIntake): Promise<CheckoutResult> {
           price_data: {
             currency: "usd",
             product_data: { name: `${intake.serviceType} Service Fee` },
-            unit_amount: service.fee * 100,
+            unit_amount: fee * 100,
           },
           quantity: 1,
         },
@@ -339,23 +437,13 @@ export async function POST(req: NextRequest) {
     );
   }
 
-  const cacheKey = parsed.value.submissionId
-    ? [
-        parsed.value.submissionId,
-        parsed.value.serviceType,
-        parsed.value.email,
-        parsed.value.fullName,
-        parsed.value.caseNumber,
-        parsed.value.county,
-        parsed.value.dob,
-      ].join("|")
-    : null;
-  if (cacheKey) {
-    const cached = successCache.get(cacheKey);
+  const key = cacheKey(parsed.value);
+  if (key) {
+    const cached = successCache.get(key);
     if (cached && cached.expires > Date.now()) {
       return json(req, cached.body, cached.status);
     }
-    const pending = inflight.get(cacheKey);
+    const pending = inflight.get(key);
     if (pending) {
       const result = await pending;
       return json(req, result.body, result.status);
@@ -363,15 +451,15 @@ export async function POST(req: NextRequest) {
   }
 
   const work = createCheckout(parsed.value);
-  if (cacheKey) inflight.set(cacheKey, work);
+  if (key) inflight.set(key, work);
 
   try {
     const result = await work;
-    if (cacheKey && result.status === 200) {
-      successCache.set(cacheKey, { ...result, expires: Date.now() + 15 * 60 * 1000 });
+    if (key && result.status === 200) {
+      successCache.set(key, { ...result, expires: Date.now() + 15 * 60 * 1000 });
     }
     return json(req, result.body, result.status);
   } finally {
-    if (cacheKey) inflight.delete(cacheKey);
+    if (key) inflight.delete(key);
   }
 }

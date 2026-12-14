@@ -1,0 +1,85 @@
+import assert from "node:assert/strict";
+import test from "node:test";
+import { filingAnswers, intakeBlocks } from "./intake-record.ts";
+import { validateIntake, type ValidIntake } from "./intake-validation.ts";
+
+const NOW = new Date("2026-12-13T20:00:00.000Z");
+
+function accepted(): ValidIntake {
+  const result = validateIntake(
+    {
+      serviceType: "Record Sealing",
+      state: "California",
+      fullName: "Ada Lopez",
+      dob: "1990-01-15",
+      email: "ada@example.com",
+      phone: "4155550100",
+      contactMethod: "Text",
+      ssn4: "9876",
+      recordType: "Arrest Only",
+      caseNumber: "",
+      countyResidence: "Fresno",
+      countyFiling: "Fresno",
+      countyConviction: "",
+      year: "2020",
+      caseDescription: "Arrest only. No conviction.",
+      probationCompleted: "",
+      outstandingFines: "no",
+      currentlyOnProbation: "yes",
+      multipleCases: "no",
+      referralSource: "Friend/Family",
+      signature: `data:image/png;base64,${"a".repeat(40)}`,
+      agreedToTerms: true,
+      acknowledged: true,
+      flags: { sexOffense: true },
+      submissionId: "11111111-1111-4111-8111-111111111111",
+    },
+    NOW
+  );
+  assert.equal(result.ok, true);
+  if (!result.ok) throw new Error("fixture intake was rejected");
+  return result.value;
+}
+
+test("Notion body is readable and does not contain the SSN", () => {
+  const intake = accepted();
+  const blocks = intakeBlocks(intake, "signatures/ada-abc.png");
+  const text = JSON.stringify(blocks);
+  assert.equal(text.includes("9876"), false);
+  assert.equal(text.toLowerCase().includes("ssn"), false);
+  assert.match(text, /Preferred contact method: Text/);
+  assert.match(text, /Type of record: Arrest Only/);
+  assert.match(text, /County of residence: Fresno/);
+  assert.match(text, /County of filing: Fresno/);
+  assert.match(text, /County of conviction: Not provided/);
+  assert.match(text, /Arrest only. No conviction./);
+  assert.match(text, /Have you completed probation\? Not answered/);
+  assert.match(text, /Friend\/Family/);
+  assert.match(text, /signatures\/ada-abc.png/);
+  assert.match(text, /Agreed to the terms and conditions: Yes/);
+  assert.match(text, /not a law firm/);
+  assert.match(text, /Sex offense/);
+});
+
+test("filing answers include the new fields and the SSN only for the backend", () => {
+  const intake = accepted();
+  const answers = filingAnswers(intake, {
+    notionRecordId: "page-1",
+    signaturePath: "signatures/ada-abc.png",
+  });
+  assert.equal(answers.ssn4, "9876");
+  assert.equal(answers.recordType, "Arrest Only");
+  assert.equal(answers.county, "Fresno");
+  assert.equal(answers.referralSource, "Friend/Family");
+  assert.equal(answers.caseDescription, "Arrest only. No conviction.");
+  assert.equal(answers.contactMethod, "Text");
+  assert.equal(answers.agreedToTerms, true);
+  assert.equal(answers.acknowledged, true);
+
+  const withoutSsn = { ...intake, ssn4: null };
+  const omitted = filingAnswers(withoutSsn, {
+    notionRecordId: "page-1",
+    signaturePath: "signatures/ada-abc.png",
+  });
+  assert.equal("ssn4" in omitted, false);
+});

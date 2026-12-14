@@ -1,8 +1,9 @@
 import assert from "node:assert/strict";
 import test from "node:test";
-import { validateIntake } from "./intake-validation.ts";
+import { errorsForStep, isPreviousFormIntake, validateIntake } from "./intake-validation.ts";
 
 const NOW = new Date("2026-12-13T20:00:00.000Z");
+const SUBMISSION_ID = "11111111-1111-4111-8111-111111111111";
 
 function payload(overrides: Record<string, unknown> = {}) {
   return {
@@ -16,15 +17,37 @@ function payload(overrides: Record<string, unknown> = {}) {
     email: "ada@example.com",
     phone: "(415) 555-0100",
     contactMethod: "Email",
+    ssn4: "",
+    recordType: "Misdemeanor",
     caseNumber: "CR-123",
-    county: "Alameda",
+    countyResidence: "Alameda",
+    countyFiling: "Los Angeles",
+    countyConviction: "Orange",
     year: "2018",
-    charge: "PC 484",
-    disposition: "Convicted",
+    caseDescription: "Stopped for a citation in 2018.",
+    probationCompleted: "yes",
+    outstandingFines: "no",
+    currentlyOnProbation: "no",
+    multipleCases: "yes",
+    additionalCases: [
+      {
+        caseNumber: "CR-9",
+        county: "Kern",
+        year: "2016",
+        recordType: "Infraction",
+      },
+    ],
+    courtDocs: [`intake-uploads/${SUBMISSION_ID}/court/packet-abc123.pdf`],
+    governmentId: `intake-uploads/${SUBMISSION_ID}/id/license-xyz.png`,
+    referralSource: "Google",
+    charge: "client supplied charge",
+    disposition: "client supplied disposition",
     signature: `data:image/png;base64,${"a".repeat(40)}`,
+    signDate: "December 13, 2026",
+    agreedToTerms: true,
     acknowledged: true,
     flags: { warrants: false },
-    submissionId: "11111111-1111-4111-8111-111111111111",
+    submissionId: SUBMISSION_ID,
     returnToken: "22222222-2222-4222-8222-222222222222",
     ...overrides,
   };
@@ -36,6 +59,13 @@ test("accepts a complete California intake and ignores client prices", () => {
   if (!result.ok) return;
   assert.equal(result.value.serviceType, "Expungement");
   assert.equal("serviceFee" in result.value, false);
+  assert.equal("charge" in result.value, false);
+  assert.equal("disposition" in result.value, false);
+  assert.equal(result.value.county, "Los Angeles");
+  assert.equal(result.value.countyResidence, "Alameda");
+  assert.equal(result.value.phone, "(415) 555-0100");
+  assert.equal(result.value.ssn4, null);
+  assert.equal(result.value.additionalCases.length, 1);
   assert.equal(result.value.flags.warrants, false);
   assert.equal(result.value.flags.pending, false);
 });
@@ -49,12 +79,131 @@ test("rejects another state, a minor, and a missing signature", () => {
   if (result.ok) return;
   assert.equal(result.errors.state, "We currently serve California only.");
   assert.match(result.errors.dob ?? "", /18 or older/);
-  assert.equal(result.errors.signature, "Sign in the signature box.");
+  assert.equal(result.errors.signature, "Signature is required");
 });
 
-test("drops a submission id that is not a uuid", () => {
+test("drops a submission id that is not a uuid and then rejects file paths", () => {
   const result = validateIntake(payload({ submissionId: "../etc" }), NOW);
+  assert.equal(result.ok, false);
+  if (result.ok) return;
+  assert.equal(result.errors.courtDocs, "Upload the documents again from this form.");
+});
+
+test("allows a blank case number, contact method, and SSN", () => {
+  const result = validateIntake(
+    payload({
+      caseNumber: "",
+      contactMethod: "",
+      ssn4: "",
+      recordType: "",
+      year: "",
+      countyConviction: "",
+      multipleCases: "no",
+      courtDocs: [],
+      governmentId: null,
+    }),
+    NOW
+  );
   assert.equal(result.ok, true);
   if (!result.ok) return;
-  assert.equal(result.value.submissionId, null);
+  assert.equal(result.value.caseNumber, "");
+  assert.equal(result.value.contactMethod, "");
+  assert.equal(result.value.ssn4, null);
+  assert.equal(result.value.additionalCases.length, 0);
+});
+
+test("keeps the last ten digits when a US country code is included", () => {
+  const result = validateIntake(payload({ phone: "+1 (415) 555-0100" }), NOW);
+  assert.equal(result.ok, true);
+  if (!result.ok) return;
+  assert.equal(result.value.phone, "(415) 555-0100");
+});
+
+test("recognizes an intake saved by the previous form", () => {
+  assert.equal(
+    isPreviousFormIntake({
+      serviceType: "Expungement",
+      county: "Alameda",
+      charge: "PC 484",
+      acknowledged: true,
+    }),
+    true
+  );
+  assert.equal(isPreviousFormIntake(payload()), false);
+});
+
+test("keeps a 4-digit SSN and rejects anything else", () => {
+  const accepted = validateIntake(payload({ ssn4: "1234" }), NOW);
+  assert.equal(accepted.ok, true);
+  if (accepted.ok) assert.equal(accepted.value.ssn4, "1234");
+
+  const rejected = validateIntake(payload({ ssn4: "12" }), NOW);
+  assert.equal(rejected.ok, false);
+  if (!rejected.ok) assert.equal(rejected.errors.ssn4, "Last 4 of SSN must be 4 digits.");
+});
+
+test("requires the counties the Squarespace form requires", () => {
+  const result = validateIntake(
+    payload({ countyResidence: "", countyFiling: "Not a county" }),
+    NOW
+  );
+  assert.equal(result.ok, false);
+  if (result.ok) return;
+  assert.equal(result.errors.countyResidence, "County of residence is required");
+  assert.equal(result.errors.countyFiling, "Select a California county.");
+  assert.equal(errorsForStep(result.errors, 1).countyResidence, result.errors.countyResidence);
+  assert.equal(errorsForStep(result.errors, 0).countyResidence, undefined);
+});
+
+test("rejects a public or mismatched upload path", () => {
+  const result = validateIntake(
+    payload({
+      courtDocs: ["https://example.public.blob.vercel-storage.com/file.pdf"],
+      governmentId: `intake-uploads/${SUBMISSION_ID}/court/not-an-id.pdf`,
+    }),
+    NOW
+  );
+  assert.equal(result.ok, false);
+  if (result.ok) return;
+  assert.equal(result.errors.courtDocs, "Upload the documents again from this form.");
+  assert.equal(result.errors.governmentId, "Upload the government ID again from this form.");
+});
+
+test("requires the terms checkbox and a 10-digit phone", () => {
+  const result = validateIntake(
+    payload({ agreedToTerms: false, phone: "555-0100" }),
+    NOW
+  );
+  assert.equal(result.ok, false);
+  if (result.ok) return;
+  assert.equal(result.errors.agreedToTerms, "You must agree to the terms to continue");
+  assert.equal(result.errors.phone, "Valid 10-digit phone number is required");
+});
+
+test("drops a blank additional-case row and keeps a filled one", () => {
+  const result = validateIntake(
+    payload({
+      additionalCases: [
+        { caseNumber: "", county: "", year: "", recordType: "" },
+        { caseNumber: "A-1", county: "Kern", year: "2015", recordType: "Other" },
+      ],
+    }),
+    NOW
+  );
+  assert.equal(result.ok, true);
+  if (!result.ok) return;
+  assert.equal(result.value.additionalCases.length, 1);
+  assert.equal(result.value.additionalCases[0]?.caseNumber, "A-1");
+});
+
+test("rejects an additional case outside the county list", () => {
+  const result = validateIntake(
+    payload({
+      additionalCases: [{ caseNumber: "1", county: "Brooklyn", year: "2010", recordType: "Other" }],
+    }),
+    NOW
+  );
+  assert.equal(result.ok, false);
+  if (result.ok) return;
+  assert.match(result.errors.additionalCases ?? "", /California county/);
 });
