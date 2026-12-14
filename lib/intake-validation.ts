@@ -178,11 +178,75 @@ export function usPhoneDigits(value: string): string | null {
   return digits.length === 10 ? digits : null;
 }
 
+export const INTAKE_DRAFT_KEY = "mcs-intake-draft";
+
 export function isPreviousFormIntake(input: unknown): boolean {
   const record = asRecord(input);
   if (!record) return false;
   const county = text(record.county);
   return county.length > 0 && record.countyFiling === undefined && record.agreedToTerms === undefined;
+}
+
+/** A saved checkout from this form that can be opened again on the intake page. */
+export function incompleteIntakeDraft(input: unknown): Record<string, unknown> | null {
+  const record = asRecord(input);
+  if (!record || isPreviousFormIntake(input)) return null;
+  if (typeof record.fullName !== "string" && typeof record.serviceType !== "string") return null;
+
+  const asFile = (value: unknown) => {
+    if (typeof value === "string" && value.trim()) {
+      const pathname = value.trim();
+      return { pathname, name: pathname.split("/").pop() || pathname };
+    }
+    if (
+      value &&
+      typeof value === "object" &&
+      typeof (value as { pathname?: unknown }).pathname === "string"
+    ) {
+      return value;
+    }
+    return null;
+  };
+  const courtDocs = Array.isArray(record.courtDocs)
+    ? record.courtDocs.flatMap((item) => {
+        const file = asFile(item);
+        return file ? [file] : [];
+      })
+    : [];
+
+  return {
+    step: 0,
+    serviceType: record.serviceType ?? "",
+    selectedState: record.state ?? record.selectedState ?? "",
+    fullName: record.fullName ?? "",
+    phone: record.phone ?? "",
+    email: record.email ?? "",
+    contactMethod: record.contactMethod ?? "",
+    dob: record.dob ?? "",
+    ssn4: record.ssn4 ?? "",
+    recordType: record.recordType ?? "",
+    caseNumber: record.caseNumber ?? "",
+    countyResidence: record.countyResidence ?? "",
+    countyFiling: record.countyFiling ?? record.county ?? "",
+    countyConviction: record.countyConviction ?? "",
+    year: record.year ?? "",
+    caseDescription: record.caseDescription ?? "",
+    probationCompleted: record.probationCompleted ?? "",
+    outstandingFines: record.outstandingFines ?? "",
+    currentlyOnProbation: record.currentlyOnProbation ?? "",
+    multipleCases: record.multipleCases ?? "",
+    additionalCases: Array.isArray(record.additionalCases) ? record.additionalCases : [],
+    courtDocs,
+    governmentId: asFile(record.governmentId),
+    veteran: record.veteran ?? "",
+    dd214: asFile(record.dd214),
+    referralSource: record.referralSource ?? "",
+    agreedToTerms: record.agreedToTerms === true,
+    acknowledged: record.acknowledged === true,
+    signature: typeof record.signature === "string" ? record.signature : null,
+    flags: record.flags ?? {},
+    submissionId: record.submissionId ?? null,
+  };
 }
 
 function optionalId(value: unknown): string | null {
@@ -207,8 +271,10 @@ function optionalChoice(
   if (!allowed(value)) errors[key] = message;
 }
 
-function yearError(value: string, currentYear: number): string | null {
-  if (!value) return null;
+function yearError(value: string, currentYear: number, required = false): string | null {
+  if (!value) {
+    return required ? "Select the approximate year of the incident." : null;
+  }
   const year = Number(value);
   if (!/^\d{4}$/.test(value) || year < INCIDENT_YEAR_START || year > currentYear) {
     return `Select a year from ${INCIDENT_YEAR_START} through ${currentYear}.`;
@@ -238,7 +304,9 @@ export function validateIntake(
   if (!service) errors.serviceType = "Select a service.";
 
   const state = text(record.state);
-  if (state !== CALIFORNIA.name) {
+  if (!state) {
+    errors.state = "Select your state.";
+  } else if (state !== CALIFORNIA.name) {
     errors.state = "We currently serve California only.";
   }
 
@@ -288,7 +356,11 @@ export function validateIntake(
   }
 
   const recordType = text(record.recordType);
-  optionalChoice(recordType, isRecordType, "Select a type of record.", errors, "recordType");
+  if (!recordType) {
+    errors.recordType = "Select a type of record.";
+  } else {
+    optionalChoice(recordType, isRecordType, "Select a type of record.", errors, "recordType");
+  }
 
   const caseNumber = text(record.caseNumber);
   if (caseNumber && !boundedText(caseNumber, 80, false)) {
@@ -314,7 +386,7 @@ export function validateIntake(
 
   const currentYear = calendarParts(now).year;
   const year = text(record.year);
-  const incidentYearError = yearError(year, currentYear);
+  const incidentYearError = yearError(year, currentYear, true);
   if (incidentYearError) errors.year = incidentYearError;
 
   const caseDescription = text(record.caseDescription);
@@ -326,10 +398,10 @@ export function validateIntake(
   const outstandingFines = yesNo(record.outstandingFines);
   const currentlyOnProbation = yesNo(record.currentlyOnProbation);
   const multipleCases = yesNo(record.multipleCases);
-  if (probationCompleted === null) errors.probationCompleted = "Choose Yes or No.";
-  if (outstandingFines === null) errors.outstandingFines = "Choose Yes or No.";
-  if (currentlyOnProbation === null) errors.currentlyOnProbation = "Choose Yes or No.";
-  if (multipleCases === null) errors.multipleCases = "Choose Yes or No.";
+  if (!probationCompleted) errors.probationCompleted = "Choose Yes or No.";
+  if (!outstandingFines) errors.outstandingFines = "Choose Yes or No.";
+  if (!currentlyOnProbation) errors.currentlyOnProbation = "Choose Yes or No.";
+  if (!multipleCases) errors.multipleCases = "Choose Yes or No.";
 
   const additionalCases: AdditionalCase[] = [];
   const rawCases = record.additionalCases;

@@ -1,6 +1,6 @@
 import assert from "node:assert/strict";
 import test from "node:test";
-import { errorsForStep, isPreviousFormIntake, validateIntake } from "./intake-validation.ts";
+import { errorsForStep, incompleteIntakeDraft, isPreviousFormIntake, validateIntake } from "./intake-validation.ts";
 
 const NOW = new Date("2026-12-13T20:00:00.000Z");
 const SUBMISSION_ID = "11111111-1111-4111-8111-111111111111";
@@ -89,15 +89,16 @@ test("drops a submission id that is not a uuid and then rejects file paths", () 
   assert.equal(result.errors.courtDocs, "Upload the documents again from this form.");
 });
 
-test("allows a blank case number, contact method, and SSN", () => {
+test("allows a blank case number, contact method, SSN, and description", () => {
   const result = validateIntake(
     payload({
       caseNumber: "",
       contactMethod: "",
       ssn4: "",
-      recordType: "",
-      year: "",
       countyConviction: "",
+      caseDescription: "",
+      referralSource: "",
+      veteran: "",
       multipleCases: "no",
       courtDocs: [],
       governmentId: null,
@@ -109,7 +110,55 @@ test("allows a blank case number, contact method, and SSN", () => {
   assert.equal(result.value.caseNumber, "");
   assert.equal(result.value.contactMethod, "");
   assert.equal(result.value.ssn4, null);
+  assert.equal(result.value.caseDescription, "");
   assert.equal(result.value.additionalCases.length, 0);
+});
+
+test("rejects the blank fields a petition and a callback need", () => {
+  const result = validateIntake(
+    payload({
+      serviceType: "",
+      state: "",
+      fullName: "",
+      email: "",
+      phone: "",
+      dob: "",
+      recordType: "",
+      countyResidence: "",
+      countyFiling: "",
+      year: "",
+      probationCompleted: "",
+      outstandingFines: "",
+      currentlyOnProbation: "",
+      multipleCases: "",
+      agreedToTerms: false,
+      acknowledged: false,
+      signature: "",
+    }),
+    NOW
+  );
+  assert.equal(result.ok, false);
+  if (result.ok) return;
+  assert.equal(result.errors.serviceType, "Select a service.");
+  assert.equal(result.errors.state, "Select your state.");
+  assert.equal(result.errors.fullName, "Full legal name is required");
+  assert.equal(result.errors.email, "Valid email address is required");
+  assert.equal(result.errors.phone, "Valid 10-digit phone number is required");
+  assert.equal(result.errors.dob, "Date of birth is required");
+  assert.equal(result.errors.recordType, "Select a type of record.");
+  assert.equal(result.errors.countyResidence, "County of residence is required");
+  assert.equal(result.errors.countyFiling, "County of filing is required");
+  assert.equal(result.errors.year, "Select the approximate year of the incident.");
+  assert.equal(result.errors.probationCompleted, "Choose Yes or No.");
+  assert.equal(result.errors.outstandingFines, "Choose Yes or No.");
+  assert.equal(result.errors.currentlyOnProbation, "Choose Yes or No.");
+  assert.equal(result.errors.multipleCases, "Choose Yes or No.");
+  assert.equal(result.errors.agreedToTerms, "You must agree to the terms to continue");
+  assert.match(result.errors.acknowledged ?? "", /terms and privacy policy/);
+  assert.equal(result.errors.signature, "Signature is required");
+  assert.equal(result.errors.caseNumber, undefined);
+  assert.equal(result.errors.ssn4, undefined);
+  assert.equal(result.errors.veteran, undefined);
 });
 
 test("keeps the last ten digits when a US country code is included", () => {
@@ -130,6 +179,16 @@ test("recognizes an intake saved by the previous form", () => {
     true
   );
   assert.equal(isPreviousFormIntake(payload()), false);
+});
+
+test("an unfinished newer intake can be opened again on the form", () => {
+  const saved = payload({ recordType: "", year: "", probationCompleted: "" });
+  const draft = incompleteIntakeDraft(saved);
+  assert.ok(draft);
+  assert.equal(draft?.fullName, "Ada Lopez");
+  assert.equal(draft?.recordType, "");
+  assert.equal(draft?.selectedState, "California");
+  assert.equal(incompleteIntakeDraft({ county: "Fresno" }), null);
 });
 
 test("keeps a 4-digit SSN and rejects anything else", () => {

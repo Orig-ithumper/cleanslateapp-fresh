@@ -16,6 +16,8 @@ import {
 import { YES_NO_QUESTIONS } from "../../lib/intake-options";
 import {
   isPreviousFormIntake,
+  incompleteIntakeDraft,
+  INTAKE_DRAFT_KEY,
   validateIntake,
   type ValidIntake,
   type YesNo,
@@ -50,6 +52,7 @@ function CheckoutPageInner() {
   const [data, setData] = useState<ValidIntake | null>(null);
   const [notFound, setNotFound] = useState(false);
   const [outdated, setOutdated] = useState(false);
+  const [returning, setReturning] = useState(false);
   const [submitting, setSubmitting] = useState(false);
   const [submitError, setSubmitError] = useState<string | null>(null);
 
@@ -72,6 +75,13 @@ function CheckoutPageInner() {
       }
       const parsed = validateIntake(saved);
       if (!parsed.ok) {
+        const draft = incompleteIntakeDraft(saved);
+        if (draft) {
+          sessionStorage.setItem(INTAKE_DRAFT_KEY, JSON.stringify(draft));
+          setReturning(true);
+          router.replace("/?fix=1");
+          return;
+        }
         setNotFound(true);
         return;
       }
@@ -109,6 +119,16 @@ function CheckoutPageInner() {
     } finally {
       setSubmitting(false);
     }
+  }
+
+  if (returning) {
+    return (
+      <main className="min-h-screen bg-gray-50 px-4 py-10" role="status">
+        <p className="text-center text-gray-700">
+          Taking you back to the missing answers.
+        </p>
+      </main>
+    );
   }
 
   if (outdated) {
