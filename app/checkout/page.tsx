@@ -10,15 +10,30 @@ import {
   serviceByType,
   type FlagKey,
 } from "../../lib/catalog";
-import { validateIntake, type ValidIntake } from "../../lib/intake-validation";
+import { YES_NO_QUESTIONS } from "../../lib/intake-options";
+import { validateIntake, type ValidIntake, type YesNo } from "../../lib/intake-validation";
 
 function ReviewRow({ label, value }: { label: string; value: string }) {
   return (
     <>
-      <dt className="text-gray-600">{label}</dt>
+      <dt className="min-w-0 break-words text-gray-600">{label}</dt>
       <dd className="mb-3 min-w-0 break-words text-gray-900 sm:mb-0">{value}</dd>
     </>
   );
+}
+
+function shown(value: string): string {
+  return value.trim() ? value : "Not provided";
+}
+
+function yesNoText(value: YesNo): string {
+  if (value === "yes") return "Yes";
+  if (value === "no") return "No";
+  return "Not answered";
+}
+
+function fileName(pathname: string): string {
+  return pathname.split("/").pop() || pathname;
 }
 
 function CheckoutPageInner() {
@@ -152,18 +167,70 @@ function CheckoutPageInner() {
             <ReviewRow label="Date of Birth" value={data.dob} />
             <ReviewRow label="Email" value={data.email} />
             <ReviewRow label="Phone" value={data.phone} />
-            <ReviewRow label="Preferred Contact Method" value={data.contactMethod} />
+            <ReviewRow label="Preferred Contact Method" value={shown(data.contactMethod)} />
+            <ReviewRow
+              label="Last 4 of SSN"
+              value={data.ssn4 ? "Provided (not shown)" : "Not provided"}
+            />
           </dl>
         </section>
 
         <section className="mb-8">
-          <h2 className="mb-3 text-lg font-bold text-gray-800">Record Details</h2>
+          <h2 className="mb-3 text-lg font-bold text-gray-800">Case Information</h2>
           <dl className={listClass}>
-            <ReviewRow label="Case Number" value={data.caseNumber} />
-            <ReviewRow label="County" value={data.county} />
-            <ReviewRow label="Year" value={data.year} />
-            <ReviewRow label="Charge" value={data.charge} />
-            <ReviewRow label="Disposition" value={data.disposition || "—"} />
+            <ReviewRow label="Type of Record" value={shown(data.recordType)} />
+            <ReviewRow label="Case Number" value={shown(data.caseNumber)} />
+            <ReviewRow label="County of Residence" value={data.countyResidence} />
+            <ReviewRow label="County of Filing" value={data.countyFiling} />
+            <ReviewRow label="County of Conviction" value={shown(data.countyConviction)} />
+            <ReviewRow label="Approximate Year of Incident" value={shown(data.year)} />
+          </dl>
+          {data.caseDescription ? (
+            <div className="mt-3">
+              <p className="mb-1 text-sm text-gray-600">Describe the incident or case</p>
+              <p className="max-h-40 overflow-y-auto whitespace-pre-wrap break-words text-sm text-gray-900">
+                {data.caseDescription}
+              </p>
+            </div>
+          ) : null}
+          <dl className={`${listClass} mt-3`}>
+            {YES_NO_QUESTIONS.map((question) => (
+              <ReviewRow
+                key={question.key}
+                label={question.label}
+                value={yesNoText(data[question.key])}
+              />
+            ))}
+          </dl>
+          {data.multipleCases === "yes" && data.additionalCases.length > 0 && (
+            <ul className="mt-3 list-disc pl-5 text-sm text-gray-800">
+              {data.additionalCases.map((item, index) => (
+                <li key={`${item.caseNumber}-${item.county}-${index}`} className="break-words">
+                  Additional case {index + 1}: {shown(item.caseNumber)}, {shown(item.county)},{" "}
+                  {shown(item.year)}, {shown(item.recordType)}
+                </li>
+              ))}
+            </ul>
+          )}
+        </section>
+
+        <section className="mb-8">
+          <h2 className="mb-3 text-lg font-bold text-gray-800">Documents</h2>
+          <dl className={listClass}>
+            <ReviewRow
+              label="Court Documents"
+              value={
+                data.courtDocs.length
+                  ? data.courtDocs.map(fileName).join(", ")
+                  : "None uploaded"
+              }
+            />
+            <ReviewRow
+              label="Government-Issued ID"
+              value={data.governmentId ? fileName(data.governmentId) : "None uploaded"}
+            />
+            <ReviewRow label="How did you hear about My-Clean-Slate?" value={shown(data.referralSource)} />
+            <ReviewRow label="Date" value={data.signDate} />
           </dl>
         </section>
 

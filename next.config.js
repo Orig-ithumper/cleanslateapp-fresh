@@ -20,6 +20,7 @@ const nextConfig = {
       {
         // No third-party scripts are loaded. Stripe hosts are listed so
         // Checkout can open and so Stripe.js can be added without a policy rewrite.
+        // vercel.com is the Blob upload API used for private court documents and ID.
         // Next.js inlines its bootstrap script, so 'unsafe-inline' stays.
         key: "Content-Security-Policy",
         value: [
@@ -28,7 +29,7 @@ const nextConfig = {
           "style-src 'self' 'unsafe-inline'",
           "img-src 'self' data: blob: https://*.stripe.com",
           "font-src 'self' https://js.stripe.com",
-          "connect-src 'self' https://api.stripe.com https://checkout.stripe.com https://r.stripe.com https://m.stripe.network",
+          "connect-src 'self' https://api.stripe.com https://checkout.stripe.com https://r.stripe.com https://m.stripe.network https://vercel.com",
           "frame-src https://js.stripe.com https://hooks.stripe.com https://checkout.stripe.com",
           "frame-ancestors 'none'",
           "base-uri 'self'",

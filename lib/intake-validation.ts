@@ -7,8 +7,33 @@ import {
   type ServiceType,
   serviceByType,
 } from "./catalog.ts";
+import {
+  DESCRIPTION_MAX,
+  INCIDENT_YEAR_START,
+  MAX_ADDITIONAL_CASES,
+  TERMS_TEXT,
+  isCaCounty,
+  isRecordType,
+  isReferralSource,
+} from "./intake-options.ts";
+import {
+  MAX_COURT_DOCS,
+  type UploadKind,
+  isStoredIntakePath,
+} from "./uploads.ts";
+
+export { TERMS_TEXT };
 
 export type FieldErrors = Partial<Record<string, string>>;
+
+export type YesNo = "" | "yes" | "no";
+
+export type AdditionalCase = {
+  caseNumber: string;
+  county: string;
+  year: string;
+  recordType: string;
+};
 
 export type ValidIntake = {
   serviceType: ServiceType;
@@ -17,13 +42,29 @@ export type ValidIntake = {
   dob: string;
   email: string;
   phone: string;
-  contactMethod: ContactMethod;
+  contactMethod: ContactMethod | "";
+  /** Last 4 of SSN. Null when the customer left it blank. Never write this to Notion. */
+  ssn4: string | null;
+  recordType: string;
   caseNumber: string;
+  /** County of filing. This is the County property and the filing-engine county. */
   county: string;
+  countyResidence: string;
+  countyFiling: string;
+  countyConviction: string;
   year: string;
-  charge: string;
-  disposition: string;
+  caseDescription: string;
+  probationCompleted: YesNo;
+  outstandingFines: YesNo;
+  currentlyOnProbation: YesNo;
+  multipleCases: YesNo;
+  additionalCases: AdditionalCase[];
+  courtDocs: string[];
+  governmentId: string | null;
+  referralSource: string;
+  agreedToTerms: true;
   signature: string;
+  signDate: string;
   acknowledged: true;
   flags: Record<FlagKey, boolean>;
   submissionId: string | null;
@@ -34,6 +75,33 @@ const EMAIL = /^[^\s@]+@[^\s@]+\.[^\s@]+$/;
 const UUID =
   /^[0-9a-f]{8}-[0-9a-f]{4}-[1-8][0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/i;
 const SIGNATURE_PREFIX = "data:image/png;base64,";
+const SIGN_DATE = /^[A-Za-z]+ \d{1,2}, \d{4}$/;
+
+export const STEP_FIELD_KEYS = [
+  ["serviceType", "state", "fullName", "phone", "email", "contactMethod", "dob", "ssn4"],
+  ["recordType", "caseNumber", "countyResidence", "countyFiling", "countyConviction", "year"],
+  [
+    "caseDescription",
+    "probationCompleted",
+    "outstandingFines",
+    "currentlyOnProbation",
+    "multipleCases",
+    "additionalCases",
+    "flags",
+  ],
+  ["courtDocs", "governmentId"],
+  ["referralSource"],
+  ["agreedToTerms", "acknowledged", "signature"],
+] as const;
+
+export function errorsForStep(errors: FieldErrors, step: number): FieldErrors {
+  const keys = new Set<string>(STEP_FIELD_KEYS[step] ?? []);
+  const picked: FieldErrors = {};
+  for (const [key, message] of Object.entries(errors)) {
+    if (message && keys.has(key)) picked[key] = message;
+  }
+  return picked;
+}
 
 function asRecord(value: unknown): Record<string, unknown> | null {
   if (!value || typeof value !== "object" || Array.isArray(value)) return null;
@@ -44,10 +112,14 @@ function text(value: unknown): string {
   return typeof value === "string" ? value.trim() : "";
 }
 
-function hasControlChars(value: string): boolean {
+function hasDisallowedControls(value: string, allowNewlines: boolean): boolean {
   for (let i = 0; i < value.length; i += 1) {
     const code = value.charCodeAt(i);
-    if (code < 32 || code === 127) return true;
+    if (code === 127) return true;
+    if (code < 32) {
+      if (allowNewlines && (code === 9 || code === 10 || code === 13)) continue;
+      return true;
+    }
   }
   return false;
 }
@@ -62,6 +134,15 @@ function calendarParts(date: Date): { year: number; month: number; day: number }
   const read = (type: string) =>
     Number(parts.find((part) => part.type === type)?.value);
   return { year: read("year"), month: read("month"), day: read("day") };
+}
+
+export function formatSignDate(now = new Date()): string {
+  return new Intl.DateTimeFormat("en-US", {
+    timeZone: "America/Los_Angeles",
+    year: "numeric",
+    month: "long",
+    day: "numeric",
+  }).format(now);
 }
 
 export function isAtLeast18(isoDate: string, now = new Date()): boolean {
@@ -91,6 +172,40 @@ function optionalId(value: unknown): string | null {
   return UUID.test(value) ? value : null;
 }
 
+function yesNo(value: unknown): YesNo | null {
+  if (value === undefined || value === null || value === "") return "";
+  if (value === "yes" || value === "no") return value;
+  return null;
+}
+
+function optionalChoice(
+  value: string,
+  allowed: (candidate: string) => boolean,
+  message: string,
+  errors: FieldErrors,
+  key: string
+) {
+  if (!value) return;
+  if (!allowed(value)) errors[key] = message;
+}
+
+function yearError(value: string, currentYear: number): string | null {
+  if (!value) return null;
+  const year = Number(value);
+  if (!/^\d{4}$/.test(value) || year < INCIDENT_YEAR_START || year > currentYear) {
+    return `Select a year from ${INCIDENT_YEAR_START} through ${currentYear}.`;
+  }
+  return null;
+}
+
+function boundedText(
+  value: string,
+  max: number,
+  allowNewlines: boolean
+): boolean {
+  return value.length <= max && !hasDisallowedControls(value, allowNewlines);
+}
+
 export function validateIntake(
   input: unknown,
   now = new Date()
@@ -110,60 +225,149 @@ export function validateIntake(
   }
 
   const fullName = text(record.fullName);
-  if (fullName.length < 2 || fullName.length > 120 || hasControlChars(fullName)) {
+  if (!fullName) {
+    errors.fullName = "Full legal name is required";
+  } else if (fullName.length < 2 || fullName.length > 120 || hasDisallowedControls(fullName, false)) {
     errors.fullName = "Enter your full legal name.";
   }
 
   const dob = text(record.dob);
-  if (!isAtLeast18(dob, now)) {
+  if (!dob) {
+    errors.dob = "Date of birth is required";
+  } else if (!isAtLeast18(dob, now)) {
     errors.dob = "Enter a date of birth. You must be 18 or older.";
   }
 
   const email = text(record.email);
   if (!EMAIL.test(email) || email.length > 254) {
-    errors.email = "Enter a valid email address.";
+    errors.email = "Valid email address is required";
   }
 
   const phone = text(record.phone);
   const digits = phone.replace(/\D/g, "");
-  if (digits.length < 10 || digits.length > 15 || hasControlChars(phone)) {
-    errors.phone = "Enter a phone number with at least 10 digits.";
+  if (
+    !phone ||
+    digits.length !== 10 ||
+    !/^[\d\s()+.-]+$/.test(phone) ||
+    hasDisallowedControls(phone, false)
+  ) {
+    errors.phone = "Valid 10-digit phone number is required";
   }
 
   const contactMethod = text(record.contactMethod);
-  if (!CONTACT_METHODS.includes(contactMethod as ContactMethod)) {
+  if (contactMethod && !CONTACT_METHODS.includes(contactMethod as ContactMethod)) {
     errors.contactMethod = "Select a preferred contact method.";
   }
 
-  const caseNumber = text(record.caseNumber);
-  const county = text(record.county);
-  const year = text(record.year);
-  const charge = text(record.charge);
-  const yearNumber = Number(year);
-  const currentYear = calendarParts(now).year;
-  if (state === CALIFORNIA.name) {
-    if (
-      caseNumber.length < 1 ||
-      caseNumber.length > 80 ||
-      hasControlChars(caseNumber)
-    ) {
-      errors.caseNumber = "Enter the case number.";
-    }
-    if (county.length < 2 || county.length > 80 || hasControlChars(county)) {
-      errors.county = "Enter the county of conviction.";
-    }
-    if (!/^\d{4}$/.test(year) || yearNumber < 1900 || yearNumber > currentYear) {
-      errors.year = "Enter the year of conviction.";
-    }
-    if (charge.length < 1 || charge.length > 200 || hasControlChars(charge)) {
-      errors.charge = "Enter the charge.";
+  const ssnRaw = text(record.ssn4);
+  const ssnDigits = ssnRaw.replace(/\D/g, "");
+  let ssn4: string | null = null;
+  if (ssnRaw) {
+    if (ssnDigits.length !== 4 || ssnDigits !== ssnRaw) {
+      errors.ssn4 = "Last 4 of SSN must be 4 digits.";
+    } else {
+      ssn4 = ssnDigits;
     }
   }
 
-  const disposition = text(record.disposition);
-  if (disposition.length > 200 || hasControlChars(disposition)) {
-    errors.disposition = "Disposition is too long.";
+  const recordType = text(record.recordType);
+  optionalChoice(recordType, isRecordType, "Select a type of record.", errors, "recordType");
+
+  const caseNumber = text(record.caseNumber);
+  if (caseNumber && !boundedText(caseNumber, 80, false)) {
+    errors.caseNumber = "Enter a valid case number.";
   }
+
+  const countyResidence = text(record.countyResidence);
+  const countyFiling = text(record.countyFiling);
+  const countyConviction = text(record.countyConviction);
+  if (!countyResidence) {
+    errors.countyResidence = "County of residence is required";
+  } else if (!isCaCounty(countyResidence)) {
+    errors.countyResidence = "Select a California county.";
+  }
+  if (!countyFiling) {
+    errors.countyFiling = "County of filing is required";
+  } else if (!isCaCounty(countyFiling)) {
+    errors.countyFiling = "Select a California county.";
+  }
+  if (countyConviction && !isCaCounty(countyConviction)) {
+    errors.countyConviction = "Select a California county.";
+  }
+
+  const currentYear = calendarParts(now).year;
+  const year = text(record.year);
+  const incidentYearError = yearError(year, currentYear);
+  if (incidentYearError) errors.year = incidentYearError;
+
+  const caseDescription = text(record.caseDescription);
+  if (!boundedText(caseDescription, DESCRIPTION_MAX, true)) {
+    errors.caseDescription = "Description must be 5,000 characters or fewer.";
+  }
+
+  const probationCompleted = yesNo(record.probationCompleted);
+  const outstandingFines = yesNo(record.outstandingFines);
+  const currentlyOnProbation = yesNo(record.currentlyOnProbation);
+  const multipleCases = yesNo(record.multipleCases);
+  if (probationCompleted === null) errors.probationCompleted = "Choose Yes or No.";
+  if (outstandingFines === null) errors.outstandingFines = "Choose Yes or No.";
+  if (currentlyOnProbation === null) errors.currentlyOnProbation = "Choose Yes or No.";
+  if (multipleCases === null) errors.multipleCases = "Choose Yes or No.";
+
+  const additionalCases: AdditionalCase[] = [];
+  const rawCases = record.additionalCases;
+  if (multipleCases === "yes") {
+    if (rawCases !== undefined && !Array.isArray(rawCases)) {
+      errors.additionalCases = "Additional cases could not be read.";
+    } else if (Array.isArray(rawCases)) {
+      if (rawCases.length > MAX_ADDITIONAL_CASES) {
+        errors.additionalCases = `You can add up to ${MAX_ADDITIONAL_CASES} additional cases.`;
+      } else {
+        rawCases.forEach((item, index) => {
+          const row = asRecord(item);
+          if (!row) {
+            errors.additionalCases = "Additional cases could not be read.";
+            return;
+          }
+          const rowNumber = text(row.caseNumber);
+          const rowCounty = text(row.county);
+          const rowYear = text(row.year);
+          const rowType = text(row.recordType);
+          if (!rowNumber && !rowCounty && !rowYear && !rowType) return;
+          const label = `Additional case ${index + 1}`;
+          if (rowNumber && !boundedText(rowNumber, 80, false)) {
+            errors.additionalCases = `${label}: enter a valid case number.`;
+          } else if (rowCounty && !isCaCounty(rowCounty)) {
+            errors.additionalCases = `${label}: select a California county.`;
+          } else if (yearError(rowYear, currentYear)) {
+            errors.additionalCases = `${label}: select a year from ${INCIDENT_YEAR_START} through ${currentYear}.`;
+          } else if (rowType && !isRecordType(rowType)) {
+            errors.additionalCases = `${label}: select a type of record.`;
+          } else {
+            additionalCases.push({
+              caseNumber: rowNumber,
+              county: rowCounty,
+              year: rowYear,
+              recordType: rowType,
+            });
+          }
+        });
+      }
+    }
+  }
+
+  const referralSource = text(record.referralSource);
+  optionalChoice(
+    referralSource,
+    isReferralSource,
+    "Select how you heard about My-Clean-Slate.",
+    errors,
+    "referralSource"
+  );
+
+  const submissionId = optionalId(record.submissionId);
+  const courtDocs = readPaths(record.courtDocs, "court", submissionId, errors, "courtDocs");
+  const governmentId = readGovernmentId(record.governmentId, submissionId, errors);
 
   const signature = typeof record.signature === "string" ? record.signature : "";
   if (
@@ -171,12 +375,25 @@ export function validateIntake(
     signature.length < SIGNATURE_PREFIX.length + 32 ||
     signature.length > 1_400_000
   ) {
-    errors.signature = "Sign in the signature box.";
+    errors.signature = "Signature is required";
+  }
+
+  if (record.agreedToTerms !== true) {
+    errors.agreedToTerms = "You must agree to the terms to continue";
   }
 
   if (record.acknowledged !== true) {
-    errors.acknowledged = "Confirm that you have read the terms and privacy policy.";
+    errors.acknowledged =
+      "Confirm that you have read the terms and privacy policy.";
   }
+
+  const suppliedDate = text(record.signDate);
+  const signDate =
+    SIGN_DATE.test(suppliedDate) &&
+    suppliedDate.length <= 40 &&
+    !hasDisallowedControls(suppliedDate, false)
+      ? suppliedDate
+      : formatSignDate(now);
 
   const flags = {} as Record<FlagKey, boolean>;
   const rawFlags = asRecord(record.flags) ?? {};
@@ -193,7 +410,7 @@ export function validateIntake(
     flags[key] = value;
   }
 
-  if (Object.keys(errors).length > 0 || !service) {
+  if (Object.keys(errors).length > 0 || !service || probationCompleted === null || outstandingFines === null || currentlyOnProbation === null || multipleCases === null) {
     return { ok: false, errors };
   }
 
@@ -205,20 +422,88 @@ export function validateIntake(
       fullName,
       dob,
       email,
-      phone,
-      contactMethod: contactMethod as ContactMethod,
+      phone: `(${digits.slice(0, 3)}) ${digits.slice(3, 6)}-${digits.slice(6)}`,
+      contactMethod: contactMethod as ContactMethod | "",
+      ssn4,
+      recordType,
       caseNumber,
-      county,
+      county: countyFiling,
+      countyResidence,
+      countyFiling,
+      countyConviction,
       year,
-      charge,
-      disposition,
+      caseDescription,
+      probationCompleted,
+      outstandingFines,
+      currentlyOnProbation,
+      multipleCases,
+      additionalCases,
+      courtDocs,
+      governmentId,
+      referralSource,
+      agreedToTerms: true,
       signature,
+      signDate,
       acknowledged: true,
       flags,
-      submissionId: optionalId(record.submissionId),
+      submissionId,
       returnToken: optionalId(record.returnToken),
     },
   };
+}
+
+function readPaths(
+  value: unknown,
+  kind: UploadKind,
+  submissionId: string | null,
+  errors: FieldErrors,
+  key: string
+): string[] {
+  if (value === undefined || value === null) return [];
+  if (!Array.isArray(value)) {
+    errors[key] = "Uploaded files could not be read.";
+    return [];
+  }
+  if (kind === "court" && value.length > MAX_COURT_DOCS) {
+    errors[key] = `You can upload up to ${MAX_COURT_DOCS} court documents.`;
+    return [];
+  }
+  const paths: string[] = [];
+  for (const item of value) {
+    if (typeof item !== "string" || !item.trim()) {
+      errors[key] = "Uploaded files could not be read.";
+      return [];
+    }
+    const pathname = item.trim();
+    if (!submissionId || !isStoredIntakePath(pathname, submissionId, kind)) {
+      errors[key] = "Upload the documents again from this form.";
+      return [];
+    }
+    if (paths.includes(pathname)) {
+      errors[key] = "That file was uploaded more than once.";
+      return [];
+    }
+    paths.push(pathname);
+  }
+  return paths;
+}
+
+function readGovernmentId(
+  value: unknown,
+  submissionId: string | null,
+  errors: FieldErrors
+): string | null {
+  if (value === undefined || value === null || value === "") return null;
+  if (typeof value !== "string") {
+    errors.governmentId = "Uploaded files could not be read.";
+    return null;
+  }
+  const pathname = value.trim();
+  if (!submissionId || !isStoredIntakePath(pathname, submissionId, "id")) {
+    errors.governmentId = "Upload the government ID again from this form.";
+    return null;
+  }
+  return pathname;
 }
 
 export function decodeSignaturePng(

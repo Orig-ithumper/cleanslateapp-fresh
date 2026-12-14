@@ -11,7 +11,7 @@ export default function PrivacyPage() {
     <main className="py-10 px-4">
       <article className="max-w-3xl mx-auto bg-white shadow-md rounded-lg p-8 space-y-3 text-gray-700 leading-relaxed [&_a]:underline [&_ul]:list-disc [&_ul]:pl-6 [&_ul]:space-y-1 [&_h2]:text-gray-900">
         <h1 className="text-3xl font-extrabold text-indigo-700">Privacy Policy</h1>
-        <p className="text-sm text-gray-500">Last updated: October 5, 2026</p>
+        <p className="text-sm text-gray-500">Last updated: December 14, 2026</p>
 
         <p>
           My-Clean-Slate LLC (“we”, “us”) respects your privacy. This policy explains what we
@@ -21,8 +21,17 @@ export default function PrivacyPage() {
         <h2 className="text-xl font-bold mt-6">Information we collect</h2>
         <ul>
           <li>
-            <strong>Intake details you enter:</strong> name, date of birth, email, phone, case
-            number, county, year, charge, disposition and eligibility answers.
+            <strong>Intake details you enter:</strong> name, date of birth, email, phone,
+            preferred contact method, the optional last 4 digits of your Social Security
+            number, case counties, case number, record type, a description of the case,
+            eligibility answers, how you heard about us, and an electronic signature.
+            The last 4 digits of your Social Security number are not saved in our Notion
+            workspace. They are sent only to our private case system when that system is
+            connected.
+          </li>
+          <li>
+            <strong>Documents you upload:</strong> optional court papers and a government-issued
+            ID. These files are stored privately and are not published on the web.
           </li>
           <li>
             <strong>Payment information:</strong> processed by Stripe. We never see or store

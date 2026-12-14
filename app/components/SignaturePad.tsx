@@ -4,10 +4,12 @@ import { useEffect, useRef, useState } from "react";
 
 type SignaturePadProps = {
   onChange: (dataUrl: string | null) => void;
+  value?: string | null;
 };
 
 export default function SignaturePad({
   onChange,
+  value = null,
 }: SignaturePadProps) {
   const canvasRef = useRef<HTMLCanvasElement>(null);
   const drawingRef = useRef(false);
@@ -32,6 +34,20 @@ export default function SignaturePad({
   useEffect(() => {
     prepareCanvas();
   }, []);
+
+  useEffect(() => {
+    const canvas = canvasRef.current;
+    const ctx = canvas?.getContext("2d");
+    if (!canvas || !ctx) return;
+    if (!value) return;
+    const image = new Image();
+    image.onload = () => {
+      ctx.clearRect(0, 0, canvas.width, canvas.height);
+      ctx.drawImage(image, 0, 0, canvas.width, canvas.height);
+      setHasDrawn(true);
+    };
+    image.src = value;
+  }, [value]);
 
   function getPosition(
     event: React.PointerEvent<HTMLCanvasElement>
