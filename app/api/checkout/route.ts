@@ -27,7 +27,7 @@ import { clientAddress, createRateLimiter } from "../../../lib/rate-limit";
 import { errorSummary } from "../../../lib/error-summary";
 import { httpsServiceBase } from "../../../lib/filing-url";
 import { siteOrigin } from "../../../lib/site";
-import { submissionLabel } from "../../../lib/blob-ref";
+import { protectionPathname, submissionLabel } from "../../../lib/blob-ref";
 import {
   MAX_UPLOAD_BYTES,
   isAllowedContentType,
@@ -350,6 +350,27 @@ async function createCheckout(intake: ValidIntake): Promise<CheckoutResult> {
       status: 503,
       body: { error: "Checkout is temporarily unavailable. Please try again later." },
     };
+  }
+
+  if (intake.submissionId) {
+    const marker = protectionPathname(intake.submissionId);
+    if (marker) {
+      try {
+        await put(marker, intake.submissionId.toLowerCase(), {
+          access: "private",
+          contentType: "text/plain; charset=utf-8",
+          addRandomSuffix: false,
+          allowOverwrite: true,
+          cacheControlMaxAge: 60,
+        });
+      } catch (err) {
+        console.error(
+          "[checkout] Could not mark submission in progress",
+          submissionLabel(marker),
+          errorSummary(err)
+        );
+      }
+    }
   }
 
   const signature = decodeSignaturePng(intake.signature);

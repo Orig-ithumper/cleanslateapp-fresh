@@ -53,3 +53,9 @@ test("deletes an old grant only when that submission has no kept files", () => {
     [`intake-grants/${UNPAID}`]
   );
 });
+
+test("keeps the grant when the old file was not actually deleted", () => {
+  const files = [{ pathname: `intake-uploads/${UNPAID}/court/old.pdf`, uploadedAt: OLD }];
+  const grants = [{ pathname: `intake-grants/${UNPAID}`, uploadedAt: OLD }];
+  assert.deepEqual(abandonedGrantPathnames(grants, files, [], new Set(), NOW, true), []);
+});

@@ -1,7 +1,10 @@
 import { INTAKE_DRAFT_KEY } from "./intake-validation.ts";
 
-/** Drafts that stay in the browser expire after half a day of inactivity. */
+/** The resumable form expires after half a day of inactivity. */
 export const INTAKE_DRAFT_TTL_MS = 12 * 60 * 60 * 1000;
+
+/** Stripe Checkout sessions last 24 hours, so a return from cancel still has the intake. */
+export const CHECKOUT_INTAKE_TTL_MS = 24 * 60 * 60 * 1000;
 
 const CLOCK_SKEW_MS = 5 * 60 * 1000;
 
@@ -73,7 +76,11 @@ function hasSensitiveKey(record: Record<string, unknown>): boolean {
  * Older drafts that stored the SSN last 4 or signature are returned without
  * those fields, plus a replacement the caller should write back.
  */
-export function readBrowserDraft(raw: string, now = Date.now()): ReadBrowserDraft | null {
+export function readBrowserDraft(
+  raw: string,
+  now = Date.now(),
+  maxAge = INTAKE_DRAFT_TTL_MS
+): ReadBrowserDraft | null {
   let parsed: unknown;
   try {
     parsed = JSON.parse(raw);
@@ -86,7 +93,7 @@ export function readBrowserDraft(raw: string, now = Date.now()): ReadBrowserDraf
   if (record.v === 1) {
     if (typeof record.savedAt !== "number" || !Number.isFinite(record.savedAt)) return null;
     if (record.savedAt > now + CLOCK_SKEW_MS) return null;
-    if (now - record.savedAt >= INTAKE_DRAFT_TTL_MS) return null;
+    if (now - record.savedAt >= maxAge) return null;
     const data = asObject(record.data);
     if (!data) return null;
     const stripped = stripSensitiveFields(data);

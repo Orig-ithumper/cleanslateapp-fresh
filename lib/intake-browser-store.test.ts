@@ -1,6 +1,7 @@
 import assert from "node:assert/strict";
 import test from "node:test";
 import {
+  CHECKOUT_INTAKE_TTL_MS,
   INTAKE_DRAFT_TTL_MS,
   clearIntakeBrowserState,
   forgetCheckoutSecrets,
@@ -56,6 +57,17 @@ test("a draft expires twelve hours after it was saved", () => {
   const packed = packBrowserDraft({ fullName: "Ada Lopez" }, NOW);
   assert.equal(readBrowserDraft(packed, NOW + INTAKE_DRAFT_TTL_MS - 1)?.data.fullName, "Ada Lopez");
   assert.equal(readBrowserDraft(packed, NOW + INTAKE_DRAFT_TTL_MS), null);
+});
+
+test("a checkout snapshot lasts for the Stripe session", () => {
+  const packed = packBrowserDraft({ fullName: "Ada Lopez" }, NOW);
+  const later = NOW + INTAKE_DRAFT_TTL_MS + 60_000;
+  assert.equal(readBrowserDraft(packed, later), null);
+  assert.equal(
+    readBrowserDraft(packed, later, CHECKOUT_INTAKE_TTL_MS)?.data.fullName,
+    "Ada Lopez"
+  );
+  assert.equal(readBrowserDraft(packed, NOW + CHECKOUT_INTAKE_TTL_MS, CHECKOUT_INTAKE_TTL_MS), null);
 });
 
 test("checkout uses in-memory secrets and ignores secrets saved in the draft", () => {

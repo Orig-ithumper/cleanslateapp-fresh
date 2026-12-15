@@ -15,6 +15,7 @@ import {
 } from "../../lib/catalog";
 import { YES_NO_QUESTIONS } from "../../lib/intake-options";
 import {
+  CHECKOUT_INTAKE_TTL_MS,
   FORM_RESUME_KEY,
   mergeCheckoutSecrets,
   packBrowserDraft,
@@ -75,7 +76,7 @@ function CheckoutPageInner() {
       setNotFound(true);
       return;
     }
-    const stored = readBrowserDraft(raw);
+    const stored = readBrowserDraft(raw, Date.now(), CHECKOUT_INTAKE_TTL_MS);
     if (!stored) {
       sessionStorage.removeItem(`intake:${token}`);
       setNotFound(true);

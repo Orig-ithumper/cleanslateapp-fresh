@@ -2,8 +2,11 @@ import { createHash, randomBytes, timingSafeEqual } from "node:crypto";
 
 export const UPLOAD_GRANT_COOKIE = "mcs_upload";
 
-/** Long enough to remove a file during the same visit. The browser cannot read it. */
-export const UPLOAD_GRANT_MAX_AGE_SECONDS = 24 * 60 * 60;
+/**
+ * Matches the unpaid-upload cleanup window. Each successful upload or removal
+ * refreshes it, so an open submission stays removable until that cleanup.
+ */
+export const UPLOAD_GRANT_MAX_AGE_SECONDS = 7 * 24 * 60 * 60;
 
 const SECRET = /^[A-Za-z0-9_-]{43}$/;
 const HASH = /^[a-f0-9]{64}$/;
@@ -55,6 +58,20 @@ export function grantDecision(
   if (stored === "missing") return "create";
   if (stored === "invalid") return "deny";
   return grantHashMatches(secret, stored) ? "allow" : "deny";
+}
+
+/**
+ * A matching secret is allowed. A missing or different secret may be stored
+ * only when this submission has no files yet, so a lost response can be
+ * retried and a stranger cannot claim files that are already stored.
+ */
+export function claimAction(
+  decision: GrantDecision,
+  filesStored: boolean
+): "allow" | "create" | "replace" | "deny" {
+  if (decision === "allow") return "allow";
+  if (filesStored) return "deny";
+  return decision === "deny" ? "replace" : "create";
 }
 
 export function uploadGrantCookie(secret: string, production: boolean) {

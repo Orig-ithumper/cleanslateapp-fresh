@@ -1,4 +1,4 @@
-import { del, list } from "@vercel/blob";
+import { BlobNotFoundError, del, head, list } from "@vercel/blob";
 import { Client } from "@notionhq/client";
 import { NextRequest, NextResponse } from "next/server";
 import {
@@ -9,6 +9,7 @@ import {
   paidSubmissionIdsFromText,
   type StoredObjectAge,
 } from "../../../../lib/abandoned-uploads";
+import { intakeSubmissionId, protectionPathname, submissionLabel } from "../../../../lib/blob-ref";
 import { missingBlobConfigNames } from "../../../../lib/blob-auth";
 import { deleteBlobWithRetry } from "../../../../lib/blob-delete";
 import { cronAuthorized } from "../../../../lib/cron-auth";
@@ -147,6 +148,20 @@ async function protectedSubmissionIds(
   return ids;
 }
 
+async function markedInProgress(submissionId: string): Promise<boolean> {
+  const pathname = protectionPathname(submissionId);
+  if (!pathname) return true;
+  try {
+    const meta = await head(pathname);
+    const uploadedAt = meta.uploadedAt instanceof Date ? meta.uploadedAt.getTime() : Number.NaN;
+    if (!Number.isFinite(uploadedAt)) return true;
+    return Date.now() - uploadedAt < ABANDONED_AFTER_MS;
+  } catch (err) {
+    if (err instanceof BlobNotFoundError) return false;
+    throw err;
+  }
+}
+
 async function listStored(prefix: string): Promise<StoredObjectAge[]> {
   const stored: StoredObjectAge[] = [];
   let cursor: string | undefined;
@@ -204,20 +219,36 @@ export async function GET(req: NextRequest) {
 
   const now = Date.now();
   const filePaths = abandonedIntakePathnames(files, protectedIds, now, true);
+  const deletedPaths: string[] = [];
+  let deletedFiles = 0;
+  for (const pathname of filePaths) {
+    const submissionId = intakeSubmissionId(pathname);
+    if (!submissionId) continue;
+    try {
+      if (protectedIds.has(submissionId) || (await markedInProgress(submissionId))) continue;
+    } catch (err) {
+      console.error(
+        "[cron] Could not recheck protection; left the file in place",
+        submissionLabel(pathname),
+        errorSummary(err)
+      );
+      continue;
+    }
+    if (await deleteBlobWithRetry(pathname, (target) => del(target))) {
+      deletedFiles += 1;
+      deletedPaths.push(pathname);
+    }
+  }
+
   const grantPaths = abandonedGrantPathnames(
     grants,
     files,
-    filePaths,
+    deletedPaths,
     protectedIds,
     now,
     true
   );
-
-  let deletedFiles = 0;
   let deletedGrants = 0;
-  for (const pathname of filePaths) {
-    if (await deleteBlobWithRetry(pathname, (target) => del(target))) deletedFiles += 1;
-  }
   for (const pathname of grantPaths) {
     if (await deleteBlobWithRetry(pathname, (target) => del(target))) deletedGrants += 1;
   }

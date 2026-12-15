@@ -12,7 +12,7 @@ import { blobClientUploadMode, missingBlobConfigNames } from "../../../lib/blob-
 import { deleteBlobWithRetry } from "../../../lib/blob-delete";
 import { browserCorsHeaders, isAllowedBrowserOrigin } from "../../../lib/origin";
 import { clientAddress, createRateLimiter } from "../../../lib/rate-limit";
-import { reserveUploadSlot } from "../../../lib/upload-quota";
+import { releaseUploadSlot, reserveUploadSlot } from "../../../lib/upload-quota";
 import { claimUploadGrant } from "../../../lib/upload-grant-store";
 import {
   UPLOAD_GRANT_COOKIE,
@@ -27,6 +27,7 @@ import {
   isUploadKind,
   requestedUploadPathError,
   uploadUrlIsPublic,
+  type UploadKind,
 } from "../../../lib/uploads";
 
 export const runtime = "nodejs";
@@ -79,13 +80,16 @@ async function rejectPublicUpload(blob: { url: string; pathname: string }): Prom
   throw new Error("That file was not stored privately.");
 }
 
-function submissionIdFromPayload(clientPayload: string | null): string | null {
-  if (!clientPayload) return null;
+function payloadFields(clientPayload: string | null): { submissionId: string | null; kind: UploadKind | null } {
+  if (!clientPayload) return { submissionId: null, kind: null };
   try {
-    const parsed = JSON.parse(clientPayload) as { submissionId?: unknown };
-    return typeof parsed.submissionId === "string" ? parsed.submissionId : null;
+    const parsed = JSON.parse(clientPayload) as { submissionId?: unknown; kind?: unknown };
+    return {
+      submissionId: typeof parsed.submissionId === "string" ? parsed.submissionId : null,
+      kind: isUploadKind(parsed.kind) ? parsed.kind : null,
+    };
   } catch {
-    return null;
+    return { submissionId: null, kind: null };
   }
 }
 
@@ -100,9 +104,14 @@ async function authorizeClientUpload(
   if (!contentType) throw new Error("Use a PDF, JPG, PNG, or DOCX file.");
   const quota = uploadQuotaError(clientPayload);
   if (quota) throw new Error(quota);
-  const submissionId = submissionIdFromPayload(clientPayload);
+  const { submissionId, kind } = payloadFields(clientPayload);
   if (!submissionId) throw new Error("Upload path was rejected.");
-  await claimUploadGrant(submissionId, grantSecret);
+  try {
+    await claimUploadGrant(submissionId, grantSecret);
+  } catch (err) {
+    if (kind) releaseUploadSlot(submissionId, kind);
+    throw err;
+  }
   return contentType;
 }
 

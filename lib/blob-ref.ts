@@ -1,6 +1,9 @@
 const UUID =
   /[0-9a-f]{8}-[0-9a-f]{4}-[1-8][0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}/i;
 
+const UUID_EXACT =
+  /^[0-9a-f]{8}-[0-9a-f]{4}-[1-8][0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/i;
+
 const INTAKE = new RegExp(`^intake-uploads/(${UUID.source})/`, "i");
 const SIGNATURE = new RegExp(`^signatures/(${UUID.source})`, "i");
 const GRANT = new RegExp(`^intake-grants/(${UUID.source})$`, "i");
@@ -8,6 +11,11 @@ const GRANT = new RegExp(`^intake-grants/(${UUID.source})$`, "i");
 export function intakeSubmissionId(pathname: string): string | null {
   const match = INTAKE.exec(pathname);
   return match ? match[1].toLowerCase() : null;
+}
+
+export function protectionPathname(submissionId: string): string | null {
+  if (!UUID_EXACT.test(submissionId)) return null;
+  return `intake-protected/${submissionId.toLowerCase()}`;
 }
 
 export function grantSubmissionId(pathname: string): string | null {

@@ -6,7 +6,7 @@ import { deleteBlobWithRetry } from "../../../../lib/blob-delete";
 import { errorSummary } from "../../../../lib/error-summary";
 import { browserCorsHeaders, isAllowedBrowserOrigin } from "../../../../lib/origin";
 import { clientAddress, createRateLimiter } from "../../../../lib/rate-limit";
-import { UPLOAD_GRANT_COOKIE, readUploadSecret } from "../../../../lib/upload-grant";
+import { UPLOAD_GRANT_COOKIE, readUploadSecret, uploadGrantCookie } from "../../../../lib/upload-grant";
 import { uploadRemovalAllowed } from "../../../../lib/upload-grant-store";
 import { releaseUploadSlot } from "../../../../lib/upload-quota";
 import { isStoredIntakePath, type UploadKind } from "../../../../lib/uploads";
@@ -76,14 +76,21 @@ export async function POST(req: NextRequest) {
     );
     return json(req, { error: "We couldn't remove that file. Please try again." }, 502);
   }
-  if (!allowed) return json(req, { error: "That file could not be removed." }, 403);
+  if (!allowed || !secret) return json(req, { error: "That file could not be removed." }, 403);
+  const grantedSecret = secret;
+
+  function refreshed(response: NextResponse): NextResponse {
+    const cookie = uploadGrantCookie(grantedSecret, process.env.NODE_ENV === "production");
+    response.cookies.set(cookie.name, cookie.value, cookie.options);
+    return response;
+  }
 
   try {
     await head(pathname);
   } catch (err) {
     if (err instanceof BlobNotFoundError) {
       releaseUploadSlot(owned.submissionId, owned.kind);
-      return json(req, { ok: true }, 200);
+      return refreshed(json(req, { ok: true }, 200));
     }
     return json(req, { error: "We couldn't remove that file. Please try again." }, 502);
   }
@@ -93,5 +100,5 @@ export async function POST(req: NextRequest) {
     return json(req, { error: "We couldn't remove that file. Please try again." }, 502);
   }
   releaseUploadSlot(owned.submissionId, owned.kind);
-  return json(req, { ok: true }, 200);
+  return refreshed(json(req, { ok: true }, 200));
 }

@@ -4,15 +4,12 @@
  * Callers may log this string. They must not log the error object or its message.
  */
 
-const SAFE_TOKEN = /^[A-Za-z0-9_.:-]{1,80}$/;
+const SAFE_NAME = /^[A-Za-z][A-Za-z0-9_]{0,80}$/;
+/** Provider codes are lowercase words. Digits are omitted so a value cannot be customer data. */
+const SAFE_CODE = /^[a-z][a-z_]{1,63}$/;
 
-function readToken(value: unknown): string | null {
-  if (typeof value === "number" && Number.isInteger(value)) {
-    const text = String(value);
-    return SAFE_TOKEN.test(text) ? text : null;
-  }
-  if (typeof value === "string" && SAFE_TOKEN.test(value)) return value;
-  return null;
+function readCode(value: unknown): string | null {
+  return typeof value === "string" && SAFE_CODE.test(value) ? value : null;
 }
 
 function readStatus(value: unknown): string | null {
@@ -22,10 +19,10 @@ function readStatus(value: unknown): string | null {
 }
 
 export function errorSummary(err: unknown): string {
-  const name = err instanceof Error && SAFE_TOKEN.test(err.name) ? err.name : "Error";
+  const name = err instanceof Error && SAFE_NAME.test(err.name) ? err.name : "Error";
   const record =
     err && typeof err === "object" ? (err as Record<string, unknown>) : {};
-  const code = readToken(record.code);
+  const code = readCode(record.code);
   const status = readStatus(record.status) ?? readStatus(record.statusCode);
   const parts = [name];
   if (code) parts.push(`code=${code}`);

@@ -26,6 +26,14 @@ test("reads a Stripe statusCode and drops a long code", () => {
   assert.equal(summary.includes("ada@example.com"), false);
 });
 
+test("omits a numeric code that could be customer data", () => {
+  const summary = errorSummary(
+    Object.assign(new Error("last4 9087"), { name: "APIResponseError", code: "9087", status: 400 })
+  );
+  assert.equal(summary, "APIResponseError status=400");
+  assert.equal(summary.includes("9087"), false);
+});
+
 test("uses a generic name when the thrown value has no safe name", () => {
   assert.equal(errorSummary("signature data:image/png;base64,SECRET"), "Error");
   assert.equal(errorSummary(null), "Error");
