@@ -1,9 +1,13 @@
 import { BlobNotFoundError, del, head } from "@vercel/blob";
 import { NextRequest, NextResponse } from "next/server";
+import { submissionLabel } from "../../../../lib/blob-ref";
 import { missingBlobConfigNames } from "../../../../lib/blob-auth";
 import { deleteBlobWithRetry } from "../../../../lib/blob-delete";
+import { errorSummary } from "../../../../lib/error-summary";
 import { browserCorsHeaders, isAllowedBrowserOrigin } from "../../../../lib/origin";
 import { clientAddress, createRateLimiter } from "../../../../lib/rate-limit";
+import { UPLOAD_GRANT_COOKIE, readUploadSecret } from "../../../../lib/upload-grant";
+import { uploadRemovalAllowed } from "../../../../lib/upload-grant-store";
 import { releaseUploadSlot } from "../../../../lib/upload-quota";
 import { isStoredIntakePath, type UploadKind } from "../../../../lib/uploads";
 
@@ -59,6 +63,20 @@ export async function POST(req: NextRequest) {
 
   const owned = ownedUpload(pathname);
   if (!owned) return json(req, { error: "That file could not be removed." }, 422);
+
+  const secret = readUploadSecret(req.cookies.get(UPLOAD_GRANT_COOKIE)?.value);
+  let allowed = false;
+  try {
+    allowed = await uploadRemovalAllowed(owned.submissionId, secret);
+  } catch (err) {
+    console.error(
+      "[upload] Could not check upload grant",
+      submissionLabel(pathname),
+      errorSummary(err)
+    );
+    return json(req, { error: "We couldn't remove that file. Please try again." }, 502);
+  }
+  if (!allowed) return json(req, { error: "That file could not be removed." }, 403);
 
   try {
     await head(pathname);

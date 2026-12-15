@@ -15,6 +15,14 @@ import {
 } from "../../lib/catalog";
 import { YES_NO_QUESTIONS } from "../../lib/intake-options";
 import {
+  FORM_RESUME_KEY,
+  mergeCheckoutSecrets,
+  packBrowserDraft,
+  readBrowserDraft,
+  recallCheckoutSecrets,
+  rememberCheckoutSecrets,
+} from "../../lib/intake-browser-store";
+import {
   isPreviousFormIntake,
   incompleteIntakeDraft,
   INTAKE_DRAFT_KEY,
@@ -67,8 +75,15 @@ function CheckoutPageInner() {
       setNotFound(true);
       return;
     }
+    const stored = readBrowserDraft(raw);
+    if (!stored) {
+      sessionStorage.removeItem(`intake:${token}`);
+      setNotFound(true);
+      return;
+    }
+    if (stored.rewritten) sessionStorage.setItem(`intake:${token}`, stored.rewritten);
     try {
-      const saved = JSON.parse(raw) as unknown;
+      const saved = mergeCheckoutSecrets(stored.data, recallCheckoutSecrets(token));
       if (isPreviousFormIntake(saved)) {
         setOutdated(true);
         return;
@@ -77,7 +92,11 @@ function CheckoutPageInner() {
       if (!parsed.ok) {
         const draft = incompleteIntakeDraft(saved);
         if (draft) {
-          sessionStorage.setItem(INTAKE_DRAFT_KEY, JSON.stringify(draft));
+          const secrets = recallCheckoutSecrets(token);
+          if (secrets && (secrets.ssn4 || secrets.signature)) {
+            rememberCheckoutSecrets(FORM_RESUME_KEY, secrets);
+          }
+          sessionStorage.setItem(INTAKE_DRAFT_KEY, packBrowserDraft(draft));
           setReturning(true);
           router.replace("/?fix=1");
           return;
@@ -89,7 +108,7 @@ function CheckoutPageInner() {
     } catch {
       setNotFound(true);
     }
-  }, [searchParams]);
+  }, [router, searchParams]);
 
   async function handleSubmit() {
     if (!data) return;

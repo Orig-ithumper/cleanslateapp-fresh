@@ -223,7 +223,7 @@ export function incompleteIntakeDraft(input: unknown): Record<string, unknown> |
     email: record.email ?? "",
     contactMethod: record.contactMethod ?? "",
     dob: record.dob ?? "",
-    ssn4: record.ssn4 ?? "",
+    ssn4: "",
     recordType: record.recordType ?? "",
     caseNumber: record.caseNumber ?? "",
     countyResidence: record.countyResidence ?? "",
@@ -243,7 +243,7 @@ export function incompleteIntakeDraft(input: unknown): Record<string, unknown> |
     referralSource: record.referralSource ?? "",
     agreedToTerms: record.agreedToTerms === true,
     acknowledged: record.acknowledged === true,
-    signature: typeof record.signature === "string" ? record.signature : null,
+    signature: null,
     flags: record.flags ?? {},
     submissionId: record.submissionId ?? null,
   };

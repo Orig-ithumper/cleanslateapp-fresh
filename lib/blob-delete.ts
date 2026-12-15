@@ -1,6 +1,9 @@
+import { errorSummary } from "./error-summary.ts";
+import { submissionLabel } from "./blob-ref.ts";
+
 /**
- * Retry a private-store delete. Logs the pathname and error name only,
- * never a public URL or file bytes.
+ * Retry a private-store delete. Logs the submission id and error name, code,
+ * or status. Never a pathname, public URL, or file bytes.
  */
 export async function deleteBlobWithRetry(
   pathname: string,
@@ -15,8 +18,8 @@ export async function deleteBlobWithRetry(
       if (attempt === attempts - 1) {
         console.error(
           "[blob] Could not delete stored file",
-          pathname,
-          err instanceof Error ? err.name : "unknown"
+          submissionLabel(pathname),
+          errorSummary(err)
         );
         return false;
       }

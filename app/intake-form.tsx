@@ -38,6 +38,13 @@ import {
   type YesNoKey,
 } from "../lib/intake-options";
 import {
+  FORM_RESUME_KEY,
+  packBrowserDraft,
+  readBrowserDraft,
+  recallCheckoutSecrets,
+  rememberCheckoutSecrets,
+} from "../lib/intake-browser-store";
+import {
   STEP_FIELD_KEYS,
   errorsForStep,
   validateIntake,
@@ -141,7 +148,13 @@ function readDraft(): DraftSnapshot | null {
   try {
     const raw = sessionStorage.getItem(DRAFT_KEY);
     if (!raw) return null;
-    const data = JSON.parse(raw) as Partial<DraftSnapshot>;
+    const stored = readBrowserDraft(raw);
+    if (!stored) {
+      sessionStorage.removeItem(DRAFT_KEY);
+      return null;
+    }
+    if (stored.rewritten) sessionStorage.setItem(DRAFT_KEY, stored.rewritten);
+    const data = stored.data as Partial<DraftSnapshot>;
     const step = typeof data.step === "number" && data.step >= 0 && data.step <= 5 ? Math.floor(data.step) : 0;
     const cases = Array.isArray(data.additionalCases)
       ? data.additionalCases.slice(0, 10).flatMap((item) => {
@@ -188,7 +201,7 @@ function readDraft(): DraftSnapshot | null {
       email: asText(data.email, 254),
       contactMethod: asText(data.contactMethod, 20),
       dob: asText(data.dob, 10),
-      ssn4: asText(data.ssn4, 4).replace(/\D/g, "").slice(0, 4),
+      ssn4: "",
       recordType: asText(data.recordType, 40),
       caseNumber: asText(data.caseNumber, 80),
       countyResidence: asText(data.countyResidence, 80),
@@ -208,10 +221,7 @@ function readDraft(): DraftSnapshot | null {
       referralSource: asText(data.referralSource, 40),
       agreedToTerms: data.agreedToTerms === true,
       acknowledged: data.acknowledged === true,
-      signature:
-        typeof data.signature === "string" && data.signature.startsWith("data:image/png;base64,")
-          ? data.signature
-          : null,
+      signature: null,
       flags,
       submissionId: submission,
     };
@@ -278,6 +288,7 @@ async function discardStoredFile(pathname: string): Promise<boolean> {
   try {
     const response = await fetch("/api/upload/remove", {
       method: "POST",
+      credentials: "same-origin",
       headers: { "Content-Type": "application/json" },
       body: JSON.stringify({ pathname }),
     });
@@ -407,6 +418,7 @@ export default function DynamicIntakeForm({
   });
   const [dragKind, setDragKind] = useState<UploadKind | null>(null);
   const [draftReady, setDraftReady] = useState(false);
+  const [reenterSensitive, setReenterSensitive] = useState(false);
 
   const selectedService = SERVICES.find((service) => service.value === serviceType) ?? null;
   const showRecord = selectedState === CALIFORNIA.name;
@@ -422,6 +434,9 @@ export default function DynamicIntakeForm({
       })
     );
     const stored = readDraft();
+    const held = recallCheckoutSecrets(FORM_RESUME_KEY);
+    const resumedSsn = held?.ssn4 ?? "";
+    const resumedSignature = held?.signature || null;
     const highlightGaps = new URLSearchParams(window.location.search).get("fix") === "1";
     if (stored) {
       if (!highlightGaps && stored.step !== undefined) setStep(stored.step);
@@ -432,7 +447,7 @@ export default function DynamicIntakeForm({
       setEmail(stored.email);
       setContactMethod(stored.contactMethod);
       setDob(stored.dob);
-      setSsn4(stored.ssn4);
+      setSsn4(resumedSsn);
       setRecordType(stored.recordType);
       setCaseNumber(stored.caseNumber);
       setCountyResidence(stored.countyResidence);
@@ -452,9 +467,10 @@ export default function DynamicIntakeForm({
       setReferralSource(stored.referralSource);
       setAgreedToTerms(stored.agreedToTerms);
       setAcknowledged(stored.acknowledged);
-      setSignature(stored.signature);
+      setSignature(resumedSignature);
       setFlags(stored.flags);
       if (stored.submissionId) submissionId.current = stored.submissionId;
+      if (!(held && (held.ssn4 || held.signature))) setReenterSensitive(true);
       if (highlightGaps) {
         const checked = validateIntake({
           serviceType: stored.serviceType,
@@ -464,7 +480,7 @@ export default function DynamicIntakeForm({
           email: stored.email,
           phone: stored.phone,
           contactMethod: stored.contactMethod,
-          ssn4: stored.ssn4,
+          ssn4: resumedSsn,
           recordType: stored.recordType,
           caseNumber: stored.caseNumber,
           countyResidence: stored.countyResidence,
@@ -489,7 +505,7 @@ export default function DynamicIntakeForm({
           referralSource: stored.referralSource,
           agreedToTerms: stored.agreedToTerms,
           acknowledged: stored.acknowledged,
-          signature: stored.signature ?? "",
+          signature: resumedSignature ?? "",
           flags: stored.flags,
           submissionId: stored.submissionId,
         });
@@ -510,7 +526,7 @@ export default function DynamicIntakeForm({
 
   useEffect(() => {
     if (!draftReady) return;
-    const snapshot: DraftSnapshot = {
+    const snapshot: Omit<DraftSnapshot, "ssn4" | "signature"> = {
       step,
       serviceType,
       selectedState,
@@ -519,7 +535,6 @@ export default function DynamicIntakeForm({
       email,
       contactMethod,
       dob,
-      ssn4,
       recordType,
       caseNumber,
       countyResidence,
@@ -539,11 +554,10 @@ export default function DynamicIntakeForm({
       referralSource,
       agreedToTerms,
       acknowledged,
-      signature,
       flags,
       submissionId: submissionId.current,
     };
-    sessionStorage.setItem(DRAFT_KEY, JSON.stringify(snapshot));
+    sessionStorage.setItem(DRAFT_KEY, packBrowserDraft(snapshot));
   }, [
     draftReady,
     step,
@@ -554,7 +568,6 @@ export default function DynamicIntakeForm({
     email,
     contactMethod,
     dob,
-    ssn4,
     recordType,
     caseNumber,
     countyResidence,
@@ -574,7 +587,6 @@ export default function DynamicIntakeForm({
     referralSource,
     agreedToTerms,
     acknowledged,
-    signature,
     flags,
   ]);
 
@@ -736,7 +748,11 @@ export default function DynamicIntakeForm({
       pointAtFirstError(Object.keys(stepErrors).length ? stepErrors : result.errors, index);
       return;
     }
-    sessionStorage.setItem(`intake:${token}`, JSON.stringify(result.value));
+    rememberCheckoutSecrets(token, {
+      ssn4: result.value.ssn4 ?? "",
+      signature: result.value.signature,
+    });
+    sessionStorage.setItem(`intake:${token}`, packBrowserDraft(result.value));
     router.push(`/checkout?token=${token}`);
   }
 
@@ -890,6 +906,15 @@ export default function DynamicIntakeForm({
           record-relief paperwork.
         </p>
         <LegalDisclosure variant="banner" className="mb-6" />
+        {reenterSensitive ? (
+          <p
+            role="status"
+            className="mb-6 rounded-md border border-amber-200 bg-amber-50 px-4 py-3 text-sm text-amber-950"
+          >
+            For your security, the last 4 of your SSN and your signature are not saved in this
+            browser. Enter them again before you submit.
+          </p>
+        ) : null}
 
         <nav aria-label="Form progress" className="mb-6">
           <div className="mb-2 flex items-center justify-between gap-3">
@@ -1139,6 +1164,9 @@ export default function DynamicIntakeForm({
                 <div id="ssn4">
                   <label htmlFor="ssn4-input" className="mb-1.5 block text-sm font-medium text-gray-800">
                     Last 4 of SSN <span className="text-xs font-normal text-gray-500">(optional)</span>
+                    <span id="ssn4-help" className="mt-0.5 block text-xs font-normal text-gray-600">
+                      Not saved in this browser. Enter it again if you reload the page.
+                    </span>
                   </label>
                   <input
                     id="ssn4-input"
@@ -1150,6 +1178,7 @@ export default function DynamicIntakeForm({
                     onChange={(event) =>
                       setSsn4(event.target.value.replace(/\D/g, "").slice(0, 4))
                     }
+                    aria-describedby="ssn4-help"
                     aria-invalid={Boolean(errors.ssn4)}
                     className={inputBorder("ssn4")}
                   />
@@ -1531,6 +1560,7 @@ export default function DynamicIntakeForm({
                   <h3 className="mb-1.5 text-sm font-medium text-gray-800">Electronic Signature *</h3>
                   <p id="signature-help" className="mb-3 text-sm text-gray-600">
                     Sign below using your mouse or finger. A keyboard-only signature is not available on this form.
+                    If you reload this page, sign again. The drawing is not kept in this browser.
                   </p>
                   <SignaturePad value={signature} onChange={setSignature} />
                   <FieldError id="signature-error" message={errors.signature} />
