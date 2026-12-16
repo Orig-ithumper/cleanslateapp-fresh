@@ -20,8 +20,28 @@ function accepted(): ValidIntake {
       caseNumber: "",
       countyResidence: "Fresno",
       countyFiling: "Fresno",
-      countyConviction: "",
+      countyConviction: "Fresno",
       year: "2020",
+      mailingAddress: {
+        street: "1 Example Street",
+        city: "Fresno",
+        state: "CA",
+        zip: "93721",
+      },
+      sealingBasis: "matter_of_right",
+      arrestDate: "2020-03-04",
+      arrestLocation: "Fresno",
+      arrestAgency: "Example Police Department",
+      arrestOffenses: "Example arrest, no conviction",
+      prosecutorFiled: "no",
+      serverName: "Jordan Mailer",
+      serverStreet: "2 Example Avenue",
+      serverCity: "Fresno",
+      serverState: "CA",
+      serverZip: "93721",
+      serverAddressKind: "home",
+      serviceMethod: "usps",
+      serverSignature: `data:image/png;base64,${"b".repeat(40)}`,
       caseDescription: "Arrest only. No conviction.",
       probationCompleted: "no",
       outstandingFines: "no",
@@ -51,7 +71,12 @@ test("Notion body is readable and does not contain the SSN", () => {
   assert.match(text, /Type of record: Arrest Only/);
   assert.match(text, /County of residence: Fresno/);
   assert.match(text, /County of filing: Fresno/);
-  assert.match(text, /County of conviction: Not provided/);
+  assert.match(text, /County of conviction: Fresno/);
+  assert.match(text, /Seal the arrest as a matter of right/);
+  assert.match(text, /1 Example Street/);
+  assert.match(text, /Driver license: Not provided/);
+  assert.match(text, /Jordan Mailer/);
+  assert.equal(text.includes("data:image"), false);
   assert.match(text, /Arrest only. No conviction./);
   assert.match(text, /Have you completed probation\? No/);
   assert.match(text, /Friend\/Family/);
@@ -72,6 +97,22 @@ test("filing answers include the new fields and the SSN only for the backend", (
     signaturePath: "signatures/ada-abc.png",
   });
   assert.equal(answers.ssn4, "9876");
+  assert.equal(answers.signature, intake.signature);
+  assert.equal(String(answers.signature).startsWith("data:image/png;base64,"), true);
+  assert.deepEqual(answers.mailingAddress, {
+    street: "1 Example Street",
+    city: "Fresno",
+    state: "CA",
+    zip: "93721",
+  });
+  assert.equal(answers.arrestDate, "2020-03-04");
+  assert.equal(answers.arrestOffenses, "Example arrest, no conviction");
+  assert.equal(answers.serverName, "Jordan Mailer");
+  assert.equal(answers.serverAddressKind, "home");
+  assert.equal(answers.serviceMethod, "usps");
+  assert.equal("cases" in answers, false);
+  assert.equal("hearingDate" in answers, false);
+  assert.equal("ssn" in answers, false);
   assert.equal(answers.recordType, "Arrest Only");
   assert.equal(answers.county, "Fresno");
   assert.equal(answers.referralSource, "Friend/Family");

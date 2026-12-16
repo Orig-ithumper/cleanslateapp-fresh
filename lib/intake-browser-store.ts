@@ -16,18 +16,27 @@ export const FORM_RESUME_KEY = "form-resume";
 export type CheckoutSecrets = {
   ssn4: string;
   signature: string;
+  serverSignature: string;
 };
 
 const checkoutSecrets = new Map<string, CheckoutSecrets>();
 
 export function rememberCheckoutSecrets(key: string, secrets: CheckoutSecrets): void {
-  checkoutSecrets.set(key, { ssn4: secrets.ssn4, signature: secrets.signature });
+  checkoutSecrets.set(key, {
+    ssn4: secrets.ssn4,
+    signature: secrets.signature,
+    serverSignature: secrets.serverSignature,
+  });
 }
 
 export function recallCheckoutSecrets(key: string): CheckoutSecrets | null {
   const found = checkoutSecrets.get(key);
   if (!found) return null;
-  return { ssn4: found.ssn4, signature: found.signature };
+  return {
+    ssn4: found.ssn4,
+    signature: found.signature,
+    serverSignature: found.serverSignature ?? "",
+  };
 }
 
 export function forgetCheckoutSecrets(): void {
@@ -49,6 +58,7 @@ export function stripSensitiveFields(value: Record<string, unknown>): Record<str
   const copy = { ...value };
   delete copy.ssn4;
   delete copy.signature;
+  delete copy.serverSignature;
   return copy;
 }
 
@@ -67,8 +77,11 @@ export type ReadBrowserDraft = {
 };
 
 function hasSensitiveKey(record: Record<string, unknown>): boolean {
-  return Object.prototype.hasOwnProperty.call(record, "ssn4") ||
-    Object.prototype.hasOwnProperty.call(record, "signature");
+  return (
+    Object.prototype.hasOwnProperty.call(record, "ssn4") ||
+    Object.prototype.hasOwnProperty.call(record, "signature") ||
+    Object.prototype.hasOwnProperty.call(record, "serverSignature")
+  );
 }
 
 /**
@@ -116,6 +129,7 @@ export function mergeCheckoutSecrets(
     ...stripSensitiveFields(record),
     ssn4: secrets?.ssn4 ?? "",
     signature: secrets?.signature ?? "",
+    serverSignature: secrets?.serverSignature ?? "",
   };
 }
 

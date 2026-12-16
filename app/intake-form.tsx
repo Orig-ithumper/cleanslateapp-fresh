@@ -25,12 +25,28 @@ import {
   type FlagKey,
 } from "../lib/catalog";
 import {
+  CasePacketFields,
+  MailingFields,
+  OffenseEditor,
+  RequestFields,
+  ServerFields,
+  emptyOffense,
+  emptyPacket,
+  packetFromUnknown,
+  packetPayload,
+  type OffenseDraft,
+  type PacketFormState,
+} from "./components/packet-fields";
+import { caseNumberWarning, serviceDateWarning } from "../lib/intake-validation";
+import {
   CA_COUNTIES,
   DESCRIPTION_MAX,
+  LAST_INTAKE_STEP,
   MAX_ADDITIONAL_CASES,
   RECORD_TYPES,
   REFERRAL_SOURCES,
   STEP_HEADINGS,
+  STEP_LABEL_LINES,
   STEP_LABELS,
   TERMS_TEXT,
   YES_NO_QUESTIONS,
@@ -49,7 +65,6 @@ import {
   errorsForStep,
   validateIntake,
   INTAKE_DRAFT_KEY,
-  type AdditionalCase,
   type FieldErrors,
   type YesNo,
 } from "../lib/intake-validation";
@@ -69,18 +84,20 @@ const controlClass =
 
 const DRAFT_KEY = INTAKE_DRAFT_KEY;
 
-const STEP_LABEL_LINES = [
-  ["Client", "Info"],
-  ["Case", "Info"],
-  ["Case", "Details"],
-  ["Documents"],
-  ["Referral"],
-  ["Terms", "& Sign"],
-] as const;
-
 type StoredFile = { pathname: string; name: string };
 
-type DraftCase = AdditionalCase & { id: string };
+type DraftCase = {
+  id: string;
+  caseNumber: string;
+  county: string;
+  year: string;
+  recordType: string;
+  convictionDate: string;
+  courtBranch: string;
+  reduceToMisdemeanor: YesNo;
+  reduceToInfraction: YesNo;
+  offenses: OffenseDraft[];
+};
 
 function newId(): string {
   if (typeof crypto !== "undefined" && "randomUUID" in crypto) {
@@ -98,8 +115,39 @@ function formatPhoneInput(value: string): string {
   return `(${digits.slice(0, 3)}) ${digits.slice(3, 6)}-${digits.slice(6)}`;
 }
 
+function casesForValidation(cases: DraftCase[]) {
+  return cases.map((item) => ({
+    caseNumber: item.caseNumber,
+    county: item.county,
+    countyOfConviction: item.county,
+    year: item.year,
+    recordType: item.recordType,
+    convictionDate: item.convictionDate,
+    courtBranch: item.courtBranch,
+    reduceToMisdemeanor: item.reduceToMisdemeanor,
+    reduceToInfraction: item.reduceToInfraction,
+    offenses: item.offenses.map(({ code, section, offenseType, description }) => ({
+      code,
+      section,
+      offenseType,
+      description,
+    })),
+  }));
+}
+
 function emptyCase(): DraftCase {
-  return { id: newId(), caseNumber: "", county: "", year: "", recordType: "" };
+  return {
+    id: newId(),
+    caseNumber: "",
+    county: "",
+    year: "",
+    recordType: "",
+    convictionDate: "",
+    courtBranch: "",
+    reduceToMisdemeanor: "",
+    reduceToInfraction: "",
+    offenses: [emptyOffense()],
+  };
 }
 
 type DraftSnapshot = {
@@ -124,6 +172,7 @@ type DraftSnapshot = {
   currentlyOnProbation: YesNo;
   multipleCases: YesNo;
   additionalCases: DraftCase[];
+  packet: PacketFormState;
   courtDocs: StoredFile[];
   governmentId: StoredFile | null;
   veteran: YesNo;
@@ -155,18 +204,27 @@ function readDraft(): DraftSnapshot | null {
     }
     if (stored.rewritten) sessionStorage.setItem(DRAFT_KEY, stored.rewritten);
     const data = stored.data as Partial<DraftSnapshot>;
-    const step = typeof data.step === "number" && data.step >= 0 && data.step <= 5 ? Math.floor(data.step) : 0;
+    const step =
+      typeof data.step === "number" && data.step >= 0 && data.step <= LAST_INTAKE_STEP
+        ? Math.floor(data.step)
+        : 0;
     const cases = Array.isArray(data.additionalCases)
       ? data.additionalCases.slice(0, 10).flatMap((item) => {
           if (!item || typeof item !== "object") return [];
-          const row = item as Partial<DraftCase>;
+          const row = item as Partial<DraftCase> & { countyOfConviction?: unknown; offenses?: unknown };
+          const offenses = packetFromUnknown({ offenses: row.offenses }).offenses;
           return [
             {
               id: typeof row.id === "string" && row.id ? row.id : newId(),
               caseNumber: asText(row.caseNumber, 80),
-              county: asText(row.county, 80),
+              county: asText(row.countyOfConviction ?? row.county, 80),
               year: asText(row.year, 4),
               recordType: asText(row.recordType, 40),
+              convictionDate: asText(row.convictionDate, 10),
+              courtBranch: asText(row.courtBranch, 80),
+              reduceToMisdemeanor: asYesNo(row.reduceToMisdemeanor),
+              reduceToInfraction: asYesNo(row.reduceToInfraction),
+              offenses,
             },
           ];
         })
@@ -214,6 +272,7 @@ function readDraft(): DraftSnapshot | null {
       currentlyOnProbation: asYesNo(data.currentlyOnProbation),
       multipleCases: asYesNo(data.multipleCases),
       additionalCases: cases,
+      packet: packetFromUnknown(data.packet ?? data),
       courtDocs: files,
       governmentId: idFile,
       veteran: asYesNo(data.veteran),
@@ -397,6 +456,7 @@ export default function DynamicIntakeForm({
   const [currentlyOnProbation, setCurrentlyOnProbation] = useState<YesNo>("");
   const [multipleCases, setMultipleCases] = useState<YesNo>("");
   const [additionalCases, setAdditionalCases] = useState<DraftCase[]>([]);
+  const [packet, setPacket] = useState<PacketFormState>(emptyPacket);
   const [courtDocs, setCourtDocs] = useState<StoredFile[]>([]);
   const [governmentId, setGovernmentId] = useState<StoredFile | null>(null);
   const [veteran, setVeteran] = useState<YesNo>("");
@@ -407,6 +467,7 @@ export default function DynamicIntakeForm({
   const [agreedToTerms, setAgreedToTerms] = useState(false);
   const [acknowledged, setAcknowledged] = useState(false);
   const [signature, setSignature] = useState<string | null>(null);
+  const [serverSignature, setServerSignature] = useState<string | null>(null);
   const [signDate, setSignDate] = useState("");
   const [flags, setFlags] = useState<Record<FlagKey, boolean>>({
     warrants: false,
@@ -422,7 +483,7 @@ export default function DynamicIntakeForm({
 
   const selectedService = SERVICES.find((service) => service.value === serviceType) ?? null;
   const showRecord = selectedState === CALIFORNIA.name;
-  const percent = Math.round((step / 5) * 100);
+  const percent = Math.round((step / LAST_INTAKE_STEP) * 100);
   const years = incidentYears();
 
   useEffect(() => {
@@ -437,6 +498,7 @@ export default function DynamicIntakeForm({
     const held = recallCheckoutSecrets(FORM_RESUME_KEY);
     const resumedSsn = held?.ssn4 ?? "";
     const resumedSignature = held?.signature || null;
+    const resumedServerSignature = held?.serverSignature || null;
     const highlightGaps = new URLSearchParams(window.location.search).get("fix") === "1";
     if (stored) {
       if (!highlightGaps && stored.step !== undefined) setStep(stored.step);
@@ -460,6 +522,7 @@ export default function DynamicIntakeForm({
       setCurrentlyOnProbation(stored.currentlyOnProbation);
       setMultipleCases(stored.multipleCases);
       setAdditionalCases(stored.additionalCases);
+      setPacket(stored.packet);
       setCourtDocs(stored.courtDocs);
       setGovernmentId(stored.governmentId);
       setVeteran(stored.veteran);
@@ -468,9 +531,10 @@ export default function DynamicIntakeForm({
       setAgreedToTerms(stored.agreedToTerms);
       setAcknowledged(stored.acknowledged);
       setSignature(resumedSignature);
+      setServerSignature(resumedServerSignature);
       setFlags(stored.flags);
       if (stored.submissionId) submissionId.current = stored.submissionId;
-      if (!(held && (held.ssn4 || held.signature))) setReenterSensitive(true);
+      if (!(held && (held.ssn4 || held.signature || held.serverSignature))) setReenterSensitive(true);
       if (highlightGaps) {
         const checked = validateIntake({
           serviceType: stored.serviceType,
@@ -492,12 +556,8 @@ export default function DynamicIntakeForm({
           outstandingFines: stored.outstandingFines,
           currentlyOnProbation: stored.currentlyOnProbation,
           multipleCases: stored.multipleCases,
-          additionalCases: stored.additionalCases.map(({ caseNumber: number, county, year: caseYear, recordType: type }) => ({
-            caseNumber: number,
-            county,
-            year: caseYear,
-            recordType: type,
-          })),
+          additionalCases: casesForValidation(stored.additionalCases),
+          ...packetPayload(stored.packet),
           courtDocs: stored.courtDocs.map((file) => file.pathname),
           governmentId: stored.governmentId?.pathname ?? null,
           veteran: stored.veteran,
@@ -506,6 +566,7 @@ export default function DynamicIntakeForm({
           agreedToTerms: stored.agreedToTerms,
           acknowledged: stored.acknowledged,
           signature: resumedSignature ?? "",
+          serverSignature: resumedServerSignature ?? "",
           flags: stored.flags,
           submissionId: stored.submissionId,
         });
@@ -547,6 +608,7 @@ export default function DynamicIntakeForm({
       currentlyOnProbation,
       multipleCases,
       additionalCases,
+      packet,
       courtDocs,
       governmentId,
       veteran,
@@ -580,6 +642,7 @@ export default function DynamicIntakeForm({
     currentlyOnProbation,
     multipleCases,
     additionalCases,
+    packet,
     courtDocs,
     governmentId,
     veteran,
@@ -677,15 +740,8 @@ export default function DynamicIntakeForm({
       outstandingFines,
       currentlyOnProbation,
       multipleCases,
-      additionalCases:
-        multipleCases === "yes"
-          ? additionalCases.map(({ caseNumber: number, county, year: caseYear, recordType: type }) => ({
-              caseNumber: number,
-              county,
-              year: caseYear,
-              recordType: type,
-            }))
-          : [],
+      additionalCases: multipleCases === "yes" ? casesForValidation(additionalCases) : [],
+      ...packetPayload(packet),
       courtDocs: courtDocs.map((file) => file.pathname),
       governmentId: governmentId?.pathname ?? null,
       veteran,
@@ -694,6 +750,7 @@ export default function DynamicIntakeForm({
       agreedToTerms,
       acknowledged,
       signature: signature ?? "",
+      serverSignature: serverSignature ?? "",
       signDate,
       flags,
       submissionId: ensureSubmissionId(),
@@ -727,7 +784,7 @@ export default function DynamicIntakeForm({
       return;
     }
     if (!validateStep(step)) return;
-    setStep((current) => Math.min(current + 1, 5));
+    setStep((current) => Math.min(current + 1, LAST_INTAKE_STEP));
   }
 
   function finish() {
@@ -751,6 +808,7 @@ export default function DynamicIntakeForm({
     rememberCheckoutSecrets(token, {
       ssn4: result.value.ssn4 ?? "",
       signature: result.value.signature,
+      serverSignature: result.value.serverSignature,
     });
     sessionStorage.setItem(`intake:${token}`, packBrowserDraft(result.value));
     router.push(`/checkout?token=${token}`);
@@ -758,7 +816,7 @@ export default function DynamicIntakeForm({
 
   function handleSubmit(event: FormEvent) {
     event.preventDefault();
-    if (step < 5) goNext();
+    if (step < LAST_INTAKE_STEP) goNext();
     else finish();
   }
 
@@ -911,14 +969,16 @@ export default function DynamicIntakeForm({
             role="status"
             className="mb-6 rounded-md border border-amber-200 bg-amber-50 px-4 py-3 text-sm text-amber-950"
           >
-            For your security, the last 4 of your SSN and your signature are not saved in this
+            For your security, the last 4 of your SSN and both signatures are not saved in this
             browser. Enter them again before you submit.
           </p>
         ) : null}
 
         <nav aria-label="Form progress" className="mb-6">
           <div className="mb-2 flex items-center justify-between gap-3">
-            <p className="text-sm font-semibold text-gray-700">Step {step + 1} of 6</p>
+            <p className="text-sm font-semibold text-gray-700">
+              Step {step + 1} of {LAST_INTAKE_STEP + 1}
+            </p>
             <p className="text-xs font-medium text-gray-500">{percent}% complete</p>
           </div>
           <div
@@ -934,7 +994,7 @@ export default function DynamicIntakeForm({
               style={{ width: `${percent}%` }}
             />
           </div>
-          <ol className="grid grid-cols-6 gap-0.5">
+          <ol className="hidden grid-cols-7 gap-0.5 sm:grid">
             {STEP_LABELS.map((label, index) => {
               const stateClass =
                 index === step
@@ -1165,7 +1225,8 @@ export default function DynamicIntakeForm({
                   <label htmlFor="ssn4-input" className="mb-1.5 block text-sm font-medium text-gray-800">
                     Last 4 of SSN <span className="text-xs font-normal text-gray-500">(optional)</span>
                     <span id="ssn4-help" className="mt-0.5 block text-xs font-normal text-gray-600">
-                      Not saved in this browser. Enter it again if you reload the page.
+                      Last 4 digits only. Do not enter a full Social Security number. Not saved in
+                      this browser. Enter it again if you reload the page.
                     </span>
                   </label>
                   <input
@@ -1184,6 +1245,12 @@ export default function DynamicIntakeForm({
                   />
                   <FieldError id="ssn4-error" message={errors.ssn4} />
                 </div>
+                <MailingFields
+                  packet={packet}
+                  errors={errors}
+                  onChange={(patch) => setPacket((current) => ({ ...current, ...patch }))}
+                  inputBorder={inputBorder}
+                />
               </div>
             )}
 
@@ -1222,6 +1289,11 @@ export default function DynamicIntakeForm({
                     className={inputBorder("caseNumber")}
                   />
                   <FieldError id="caseNumber-error" message={errors.caseNumber} />
+                  {!errors.caseNumber && caseNumberWarning(caseNumber) ? (
+                    <p id="caseNumber-warning" className="mt-1 text-xs text-amber-800" role="status">
+                      {caseNumberWarning(caseNumber)}
+                    </p>
+                  ) : null}
                 </div>
                 <CountySelect
                   id="countyResidence"
@@ -1242,11 +1314,23 @@ export default function DynamicIntakeForm({
                 <CountySelect
                   id="countyConviction"
                   inputId="county-conviction"
-                  label="County of Conviction"
+                  label="County of Conviction *"
                   value={countyConviction}
                   error={errors.countyConviction}
-                  onChange={setCountyConviction}
+                  onChange={(value) => {
+                    setCountyConviction(value);
+                    if (
+                      value !== "San Diego" &&
+                      ["Central", "Kearny Mesa", "East", "North", "South"].includes(packet.courtBranch)
+                    ) {
+                      setPacket((current) => ({ ...current, courtBranch: "" }));
+                    }
+                  }}
                 />
+                <p className="-mt-3 text-xs text-gray-600">
+                  This is the court named on the petition. For an arrest with no conviction, choose
+                  the county of the arrest.
+                </p>
                 <div id="year">
                   <label htmlFor="year-input" className="mb-1.5 block text-sm font-medium text-gray-800">
                     Approximate Year of Incident *
@@ -1267,6 +1351,16 @@ export default function DynamicIntakeForm({
                   </select>
                   <FieldError id="year-error" message={errors.year} />
                 </div>
+                <CasePacketFields
+                  packet={packet}
+                  errors={errors}
+                  onChange={(patch) => setPacket((current) => ({ ...current, ...patch }))}
+                  inputBorder={inputBorder}
+                  serviceType={serviceType}
+                  recordType={recordType}
+                  countyConviction={countyConviction}
+                  countyFiling={countyFiling}
+                />
               </div>
             )}
 
@@ -1301,6 +1395,13 @@ export default function DynamicIntakeForm({
                     </div>
                   ))}
                 </div>
+                <RequestFields
+                  packet={packet}
+                  errors={errors}
+                  onChange={(patch) => setPacket((current) => ({ ...current, ...patch }))}
+                  inputBorder={inputBorder}
+                  serviceType={serviceType}
+                />
                 {multipleCases === "yes" && (
                   <div id="additionalCases">
                     <div className="mb-3 flex flex-wrap items-center justify-between gap-2">
@@ -1338,11 +1439,21 @@ export default function DynamicIntakeForm({
                           <select
                             aria-label={`Additional case ${index + 1} county`}
                             value={item.county}
-                            onChange={(event) =>
+                            onChange={(event) => {
+                              const county = event.target.value;
+                              const sanDiegoBranch = [
+                                "Central",
+                                "Kearny Mesa",
+                                "East",
+                                "North",
+                                "South",
+                              ].includes(item.courtBranch);
                               updateCase(setAdditionalCases, item.id, {
-                                county: event.target.value,
-                              })
-                            }
+                                county,
+                                courtBranch:
+                                  county !== "San Diego" && sanDiegoBranch ? "" : item.courtBranch,
+                              });
+                            }}
                             className={controlClass}
                           >
                             <option value="">Select County</option>
@@ -1382,6 +1493,119 @@ export default function DynamicIntakeForm({
                               </option>
                             ))}
                           </select>
+                          <label className="block text-xs font-medium text-gray-700" htmlFor={`extra-date-${item.id}`}>
+                            Date of conviction
+                          </label>
+                          <input
+                            id={`extra-date-${item.id}`}
+                            type="date"
+                            aria-label={`Additional case ${index + 1} conviction date`}
+                            value={item.convictionDate}
+                            onChange={(event) =>
+                              updateCase(setAdditionalCases, item.id, {
+                                convictionDate: event.target.value,
+                              })
+                            }
+                            className={controlClass}
+                          />
+                          {!item.caseNumber.trim() ? (
+                            <p className="text-xs text-amber-800" role="status">
+                              Add this case number when you have it. Each case needs its own petition.
+                            </p>
+                          ) : null}
+                          {item.county === "San Diego" ? (
+                            <select
+                              aria-label={`Additional case ${index + 1} courthouse`}
+                              value={item.courtBranch}
+                              onChange={(event) =>
+                                updateCase(setAdditionalCases, item.id, {
+                                  courtBranch: event.target.value,
+                                })
+                              }
+                              className={controlClass}
+                            >
+                              <option value="">San Diego courthouse</option>
+                              <option value="Central">Central (downtown San Diego)</option>
+                              <option value="Kearny Mesa">Kearny Mesa</option>
+                              <option value="East">East County (El Cajon)</option>
+                              <option value="North">North County (Vista)</option>
+                              <option value="South">South County (Chula Vista)</option>
+                            </select>
+                          ) : item.county ? (
+                            <input
+                              aria-label={`Additional case ${index + 1} courthouse`}
+                              placeholder="Courthouse, if that county has more than one"
+                              value={item.courtBranch}
+                              onChange={(event) =>
+                                updateCase(setAdditionalCases, item.id, {
+                                  courtBranch: event.target.value,
+                                })
+                              }
+                              className={controlClass}
+                            />
+                          ) : null}
+                          {item.recordType === "Felony" ? (
+                            <div className="space-y-2">
+                              <p className="text-xs font-medium text-gray-700">
+                                Ask the court to reduce this felony to a misdemeanor?
+                              </p>
+                              <div className="flex gap-2">
+                                {(["yes", "no"] as const).map((option) => (
+                                  <button
+                                    key={option}
+                                    type="button"
+                                    aria-pressed={item.reduceToMisdemeanor === option}
+                                    onClick={() =>
+                                      updateCase(setAdditionalCases, item.id, {
+                                        reduceToMisdemeanor: option,
+                                      })
+                                    }
+                                    className={
+                                      "min-w-[70px] rounded-lg border-2 px-4 py-2 text-sm font-medium " +
+                                      (item.reduceToMisdemeanor === option
+                                        ? "border-indigo-700 bg-indigo-50 text-indigo-800"
+                                        : "border-gray-200 bg-white text-gray-700")
+                                    }
+                                  >
+                                    {option === "yes" ? "Yes" : "No"}
+                                  </button>
+                                ))}
+                              </div>
+                              <p className="text-xs font-medium text-gray-700">
+                                Ask the court to reduce it to an infraction?
+                              </p>
+                              <div className="flex gap-2">
+                                {(["yes", "no"] as const).map((option) => (
+                                  <button
+                                    key={option}
+                                    type="button"
+                                    aria-pressed={item.reduceToInfraction === option}
+                                    onClick={() =>
+                                      updateCase(setAdditionalCases, item.id, {
+                                        reduceToInfraction: option,
+                                      })
+                                    }
+                                    className={
+                                      "min-w-[70px] rounded-lg border-2 px-4 py-2 text-sm font-medium " +
+                                      (item.reduceToInfraction === option
+                                        ? "border-indigo-700 bg-indigo-50 text-indigo-800"
+                                        : "border-gray-200 bg-white text-gray-700")
+                                    }
+                                  >
+                                    {option === "yes" ? "Yes" : "No"}
+                                  </button>
+                                ))}
+                              </div>
+                            </div>
+                          ) : null}
+                          <OffenseEditor
+                            offenses={item.offenses.length ? item.offenses : [emptyOffense()]}
+                            onChange={(offenses) =>
+                              updateCase(setAdditionalCases, item.id, { offenses })
+                            }
+                            inputBorder={controlClass}
+                            required={serviceType !== "Record Sealing"}
+                          />
                           <button
                             type="button"
                             onClick={() =>
@@ -1518,6 +1742,18 @@ export default function DynamicIntakeForm({
             )}
 
             {step === 4 && (
+              <ServerFields
+                packet={packet}
+                errors={errors}
+                onChange={(patch) => setPacket((current) => ({ ...current, ...patch }))}
+                inputBorder={inputBorder}
+                serverSignature={serverSignature}
+                onSignature={setServerSignature}
+                serviceDateWarning={serviceDateWarning(packet.serviceDate)}
+              />
+            )}
+
+            {step === 5 && (
               <div id="referralSource">
                 <label htmlFor="referral-source" className="mb-1.5 block text-sm font-medium text-gray-800">
                   How did you hear about My-Clean-Slate?
@@ -1539,7 +1775,7 @@ export default function DynamicIntakeForm({
               </div>
             )}
 
-            {step === 5 && (
+            {step === 6 && (
               <div className="space-y-5">
                 <div className="max-h-40 overflow-y-auto rounded-xl border border-gray-200 bg-gray-50 p-4 text-sm leading-relaxed text-gray-700">
                   {TERMS_TEXT}
@@ -1618,7 +1854,7 @@ export default function DynamicIntakeForm({
             ) : (
               <span />
             )}
-            {step < 5 ? (
+            {step < LAST_INTAKE_STEP ? (
               <button
                 type="submit"
                 className="rounded-xl bg-indigo-800 px-4 py-2.5 text-sm font-semibold text-white sm:px-6 sm:text-base"

@@ -13,6 +13,7 @@ import {
   veteranRefundCents,
   type FlagKey,
 } from "../../lib/catalog";
+import { reliefSummary, SERVER_ADDRESS_KINDS, SERVICE_METHODS } from "../../lib/filing-contract";
 import { YES_NO_QUESTIONS } from "../../lib/intake-options";
 import {
   CHECKOUT_INTAKE_TTL_MS,
@@ -26,6 +27,7 @@ import {
 import {
   isPreviousFormIntake,
   incompleteIntakeDraft,
+  intakeWarnings,
   INTAKE_DRAFT_KEY,
   validateIntake,
   type ValidIntake,
@@ -53,6 +55,10 @@ function yesNoText(value: YesNo): string {
 
 function fileName(pathname: string): string {
   return pathname.split("/").pop() || pathname;
+}
+
+function choiceLabel(options: readonly { value: string; label: string }[], value: string): string {
+  return options.find((option) => option.value === value)?.label ?? (value.trim() ? value : "Not provided");
 }
 
 function CheckoutPageInner() {
@@ -94,7 +100,7 @@ function CheckoutPageInner() {
         const draft = incompleteIntakeDraft(saved);
         if (draft) {
           const secrets = recallCheckoutSecrets(token);
-          if (secrets && (secrets.ssn4 || secrets.signature)) {
+          if (secrets && (secrets.ssn4 || secrets.signature || secrets.serverSignature)) {
             rememberCheckoutSecrets(FORM_RESUME_KEY, secrets);
           }
           sessionStorage.setItem(INTAKE_DRAFT_KEY, packBrowserDraft(draft));
@@ -207,6 +213,7 @@ function CheckoutPageInner() {
 
   const service = serviceByType(data.serviceType);
   const serviceFee = service?.fee ?? 0;
+  const warnings = intakeWarnings(data);
   const activeFlags = (Object.keys(data.flags) as FlagKey[]).filter((key) => data.flags[key]);
   const listClass =
     "grid grid-cols-1 text-sm sm:grid-cols-[minmax(0,220px)_1fr] sm:gap-x-6 sm:gap-y-2";
@@ -257,6 +264,10 @@ function CheckoutPageInner() {
             <ReviewRow label="Date of Birth" value={data.dob} />
             <ReviewRow label="Email" value={data.email} />
             <ReviewRow label="Phone" value={data.phone} />
+            <ReviewRow
+              label="Mailing address"
+              value={`${data.mailingAddress.street}, ${data.mailingAddress.city}, ${data.mailingAddress.state} ${data.mailingAddress.zip}`}
+            />
             <ReviewRow label="Preferred Contact Method" value={shown(data.contactMethod)} />
             <ReviewRow
               label="Last 4 of SSN"
@@ -270,10 +281,19 @@ function CheckoutPageInner() {
           <dl className={listClass}>
             <ReviewRow label="Type of Record" value={shown(data.recordType)} />
             <ReviewRow label="Case Number" value={shown(data.caseNumber)} />
+            {warnings.caseNumber ? (
+              <p className="mb-3 text-sm text-amber-800 sm:col-span-2">{warnings.caseNumber}</p>
+            ) : null}
             <ReviewRow label="County of Residence" value={data.countyResidence} />
             <ReviewRow label="County of Filing" value={data.countyFiling} />
             <ReviewRow label="County of Conviction" value={shown(data.countyConviction)} />
+            <ReviewRow label="Courthouse" value={shown(data.courtBranch)} />
+            <ReviewRow label="Date of conviction" value={shown(data.convictionDate)} />
             <ReviewRow label="Approximate Year of Incident" value={shown(data.year)} />
+            <ReviewRow
+              label="What you are asking"
+              value={reliefSummary(data.reliefStatute, data.reliefBasis, data.sealingBasis)}
+            />
           </dl>
           {data.caseDescription ? (
             <div className="mt-3">
@@ -292,14 +312,46 @@ function CheckoutPageInner() {
               />
             ))}
           </dl>
-          {data.multipleCases === "yes" && data.additionalCases.length > 0 && (
+          {data.offenses.length > 0 ? (
             <ul className="mt-3 list-disc pl-5 text-sm text-gray-800">
-              {data.additionalCases.map((item, index) => (
-                <li key={`${item.caseNumber}-${item.county}-${index}`} className="break-words">
-                  Additional case {index + 1}: {shown(item.caseNumber)}, {shown(item.county)},{" "}
-                  {shown(item.year)}, {shown(item.recordType)}
+              {data.offenses.map((offense, index) => (
+                <li key={`${offense.code}-${offense.section}-${index}`}>
+                  {offense.code} {offense.section}
+                  {offense.offenseType ? ` (${offense.offenseType})` : ""}
                 </li>
               ))}
+            </ul>
+          ) : null}
+          {warnings.additionalCaseNumbers ? (
+            <p className="mt-3 text-sm text-amber-800">{warnings.additionalCaseNumbers}</p>
+          ) : null}
+          {data.multipleCases === "yes" && data.additionalCases.length > 0 && (
+            <ul className="mt-3 list-disc pl-5 text-sm text-gray-800">
+              {data.additionalCases.map((item, index) => {
+                const charges = item.offenses
+                  .map((offense) =>
+                    [offense.code, offense.section, offense.offenseType ? `(${offense.offenseType})` : ""]
+                      .filter(Boolean)
+                      .join(" ")
+                  )
+                  .filter(Boolean)
+                  .join("; ");
+                return (
+                  <li key={`${item.caseNumber}-${item.county}-${index}`} className="break-words">
+                    Additional case {index + 1}: {shown(item.caseNumber)},{" "}
+                    {shown(item.countyOfConviction || item.county)}
+                    {item.courtBranch ? `, ${item.courtBranch}` : ""}, {shown(item.convictionDate)},{" "}
+                    {shown(item.year)}, {shown(item.recordType)}
+                    {charges ? `. ${charges}` : ""}
+                    {!item.caseNumber.trim() ? (
+                      <span className="text-amber-800">
+                        {" "}
+                        Add this case number before the packet can be printed.
+                      </span>
+                    ) : null}
+                  </li>
+                );
+              })}
             </ul>
           )}
         </section>
@@ -327,6 +379,59 @@ function CheckoutPageInner() {
                     ? fileName(data.dd214)
                     : "None uploaded"
                   : "Not requested"
+              }
+            />
+            <ReviewRow label="Person who will mail the papers" value={shown(data.serverName)} />
+            <ReviewRow
+              label="Mailer's address"
+              value={shown(
+                [data.serverStreet, data.serverCity, data.serverState, data.serverZip]
+                  .filter(Boolean)
+                  .join(", ")
+              )}
+            />
+            <ReviewRow
+              label="Mailer's signature"
+              value={data.serverSignature ? "Provided (not shown)" : "Not provided"}
+            />
+            <ReviewRow
+              label="Address type"
+              value={choiceLabel(SERVER_ADDRESS_KINDS, data.serverAddressKind)}
+            />
+            <ReviewRow
+              label="How the papers are sent"
+              value={choiceLabel(SERVICE_METHODS, data.serviceMethod)}
+            />
+            <ReviewRow
+              label="Where they are mailed"
+              value={
+                data.serviceCity || data.serviceState
+                  ? [data.serviceCity, data.serviceState].filter(Boolean).join(", ")
+                  : "Same as the mailer's city and state"
+              }
+            />
+            <ReviewRow label="Date mailed" value={shown(data.serviceDate)} />
+            {warnings.serviceDate ? (
+              <p className="mb-3 text-sm text-amber-800 sm:col-span-2">{warnings.serviceDate}</p>
+            ) : null}
+            <ReviewRow
+              label="Offices that get a copy"
+              value={
+                data.serviceAgencies.length
+                  ? data.serviceAgencies
+                      .map((agency) =>
+                        [
+                          agency.name,
+                          agency.address.street,
+                          agency.address.city,
+                          agency.address.state,
+                          agency.address.zip,
+                        ]
+                          .filter(Boolean)
+                          .join(", ")
+                      )
+                      .join("; ")
+                  : "Prosecutor on file for the county"
               }
             />
             <ReviewRow label="How did you hear about My-Clean-Slate?" value={shown(data.referralSource)} />
