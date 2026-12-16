@@ -24,7 +24,10 @@ import {
 } from "../../../lib/intake-validation";
 import { browserCorsHeaders, isAllowedBrowserOrigin } from "../../../lib/origin";
 import { clientAddress, createRateLimiter } from "../../../lib/rate-limit";
+import { errorSummary } from "../../../lib/error-summary";
+import { httpsServiceBase } from "../../../lib/filing-url";
 import { siteOrigin } from "../../../lib/site";
+import { protectionPathname, submissionLabel } from "../../../lib/blob-ref";
 import {
   MAX_UPLOAD_BYTES,
   isAllowedContentType,
@@ -108,7 +111,7 @@ async function fetchWithTimeout(
  * Best-effort sync. County routing often returns 422 until real court data
  * is entered on the backend, and that must not block a paid intake.
  * The answers object can contain the last 4 of an SSN. Log only the error
- * name so that value is never written to logs.
+ * name, code, or status so that value is never written to logs.
  */
 async function syncToFilingEngine(params: {
   recordId: string;
@@ -116,12 +119,21 @@ async function syncToFilingEngine(params: {
   signaturePath: string;
   screening: ScreeningResult | null;
 }): Promise<void> {
-  const baseUrl = process.env.CASE_MASTER_API_URL?.replace(/\/+$/, "");
+  const configuredUrl = process.env.CASE_MASTER_API_URL?.trim() ?? "";
   const token = serviceToken();
-  if (!baseUrl || !token) {
+  if (!configuredUrl || !token) {
     console.warn(
       "[checkout] CASE_MASTER_API_URL or service token is not configured; skipped filing sync"
     );
+    return;
+  }
+  if (!configuredUrl.startsWith("https://")) {
+    console.warn("[checkout] CASE_MASTER_API_URL is not https; skipped filing sync");
+    return;
+  }
+  const baseUrl = httpsServiceBase(configuredUrl);
+  if (!baseUrl) {
+    console.warn("[checkout] CASE_MASTER_API_URL is not a usable https address; skipped filing sync");
     return;
   }
 
@@ -300,7 +312,7 @@ async function storedFileProblem(pathname: string): Promise<string | null> {
     if (uploadUrlIsPublic(meta.url)) {
       const removed = await deleteBlobWithRetry(pathname, (target) => del(target));
       if (!removed) {
-        console.error("[checkout] Public upload is still stored:", pathname);
+        console.error("[checkout] Public upload is still stored", submissionLabel(pathname));
       }
       return "An uploaded file was not stored privately. Please upload it again.";
     }
@@ -338,6 +350,27 @@ async function createCheckout(intake: ValidIntake): Promise<CheckoutResult> {
       status: 503,
       body: { error: "Checkout is temporarily unavailable. Please try again later." },
     };
+  }
+
+  if (intake.submissionId) {
+    const marker = protectionPathname(intake.submissionId);
+    if (marker) {
+      try {
+        await put(marker, intake.submissionId.toLowerCase(), {
+          access: "private",
+          contentType: "text/plain; charset=utf-8",
+          addRandomSuffix: false,
+          allowOverwrite: true,
+          cacheControlMaxAge: 60,
+        });
+      } catch (err) {
+        console.error(
+          "[checkout] Could not mark submission in progress",
+          submissionLabel(marker),
+          errorSummary(err)
+        );
+      }
+    }
   }
 
   const signature = decodeSignaturePng(intake.signature);
@@ -379,7 +412,7 @@ async function createCheckout(intake: ValidIntake): Promise<CheckoutResult> {
     if (!isPrivateBlobUrl(blob.url)) {
       const removed = await deleteBlobWithRetry(blob.pathname, (target) => del(target));
       if (!removed) {
-        console.error("[checkout] Public signature is still stored:", blob.pathname);
+        console.error("[checkout] Public signature is still stored", submissionLabel(blob.pathname));
       }
       return {
         status: 502,
@@ -388,7 +421,7 @@ async function createCheckout(intake: ValidIntake): Promise<CheckoutResult> {
     }
     signaturePath = blob.pathname;
   } catch (err) {
-    console.error("[checkout] Private signature upload failed", err);
+    console.error("[checkout] Private signature upload failed", errorSummary(err));
     return {
       status: 502,
       body: { error: "We couldn't securely save your signature. Please try again." },
@@ -428,7 +461,10 @@ async function createCheckout(intake: ValidIntake): Promise<CheckoutResult> {
       recordId = page.id;
     } catch (err) {
       if (Object.keys(staffColumns).length === 0 || !notionRejectedProperty(err)) throw err;
-      console.error("[checkout] Optional Notion columns were rejected; saving without them", err);
+      console.error(
+        "[checkout] Optional Notion columns were rejected; saving without them",
+        errorSummary(err)
+      );
       const page = await notion.pages.create({
         parent,
         properties: intakeProperties,
@@ -437,10 +473,13 @@ async function createCheckout(intake: ValidIntake): Promise<CheckoutResult> {
       recordId = page.id;
     }
   } catch (err) {
-    console.error("[checkout] Notion write failed", err);
+    console.error("[checkout] Notion write failed", errorSummary(err));
     const removed = await deleteBlobWithRetry(signaturePath, (target) => del(target));
     if (!removed) {
-      console.error("[checkout] Signature blob remains after a failed save:", signaturePath);
+      console.error(
+        "[checkout] Signature blob remains after a failed save",
+        submissionLabel(signaturePath)
+      );
     }
     return {
       status: 502,
@@ -507,7 +546,7 @@ async function openStripeSession(
       body: { ok: true, recordId, checkoutUrl: session.url },
     };
   } catch (err) {
-    console.error("[checkout] Stripe session creation failed", err);
+    console.error("[checkout] Stripe session creation failed", errorSummary(err));
     return {
       status: 502,
       body: {

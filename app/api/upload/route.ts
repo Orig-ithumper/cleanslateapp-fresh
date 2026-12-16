@@ -7,11 +7,19 @@ import {
 } from "@vercel/blob/client";
 import { del } from "@vercel/blob";
 import { NextRequest, NextResponse } from "next/server";
+import { submissionLabel } from "../../../lib/blob-ref";
 import { blobClientUploadMode, missingBlobConfigNames } from "../../../lib/blob-auth";
 import { deleteBlobWithRetry } from "../../../lib/blob-delete";
 import { browserCorsHeaders, isAllowedBrowserOrigin } from "../../../lib/origin";
 import { clientAddress, createRateLimiter } from "../../../lib/rate-limit";
-import { reserveUploadSlot } from "../../../lib/upload-quota";
+import { releaseUploadSlot, reserveUploadSlot } from "../../../lib/upload-quota";
+import { claimUploadGrant } from "../../../lib/upload-grant-store";
+import {
+  UPLOAD_GRANT_COOKIE,
+  newUploadSecret,
+  readUploadSecret,
+  uploadGrantCookie,
+} from "../../../lib/upload-grant";
 import {
   MAX_UPLOAD_BYTES,
   contentTypeForExtension,
@@ -19,6 +27,7 @@ import {
   isUploadKind,
   requestedUploadPathError,
   uploadUrlIsPublic,
+  type UploadKind,
 } from "../../../lib/uploads";
 
 export const runtime = "nodejs";
@@ -66,18 +75,43 @@ async function rejectPublicUpload(blob: { url: string; pathname: string }): Prom
   if (!uploadUrlIsPublic(blob.url)) return;
   const removed = await deleteBlobWithRetry(blob.pathname, (target) => del(target));
   if (!removed) {
-    console.error("[upload] Public upload is still stored:", blob.pathname);
+    console.error("[upload] Public upload is still stored", submissionLabel(blob.pathname));
   }
   throw new Error("That file was not stored privately.");
 }
 
-async function authorizeClientUpload(pathname: string, clientPayload: string | null): Promise<string> {
+function payloadFields(clientPayload: string | null): { submissionId: string | null; kind: UploadKind | null } {
+  if (!clientPayload) return { submissionId: null, kind: null };
+  try {
+    const parsed = JSON.parse(clientPayload) as { submissionId?: unknown; kind?: unknown };
+    return {
+      submissionId: typeof parsed.submissionId === "string" ? parsed.submissionId : null,
+      kind: isUploadKind(parsed.kind) ? parsed.kind : null,
+    };
+  } catch {
+    return { submissionId: null, kind: null };
+  }
+}
+
+async function authorizeClientUpload(
+  pathname: string,
+  clientPayload: string | null,
+  grantSecret: string
+): Promise<string> {
   const problem = requestedUploadPathError(pathname, clientPayload);
   if (problem) throw new Error(problem);
   const contentType = contentTypeForExtension(extensionOf(pathname));
   if (!contentType) throw new Error("Use a PDF, JPG, PNG, or DOCX file.");
   const quota = uploadQuotaError(clientPayload);
   if (quota) throw new Error(quota);
+  const { submissionId, kind } = payloadFields(clientPayload);
+  if (!submissionId) throw new Error("Upload path was rejected.");
+  try {
+    await claimUploadGrant(submissionId, grantSecret);
+  } catch (err) {
+    if (kind) releaseUploadSlot(submissionId, kind);
+    throw err;
+  }
   return contentType;
 }
 
@@ -118,13 +152,29 @@ export async function POST(req: NextRequest) {
     return json(req, { error: "File upload is temporarily unavailable." }, 503);
   }
 
+  const browserTokenRequest =
+    type === "blob.generate-client-token" || type === "blob.generate-presigned-url";
+  const existingSecret = browserTokenRequest
+    ? readUploadSecret(req.cookies.get(UPLOAD_GRANT_COOKIE)?.value)
+    : null;
+  const grantSecret = browserTokenRequest ? (existingSecret ?? newUploadSecret()) : "";
+  let claimed = false;
+
+  function withGrantCookie(response: NextResponse): NextResponse {
+    if (!claimed || !grantSecret) return response;
+    const cookie = uploadGrantCookie(grantSecret, process.env.NODE_ENV === "production");
+    response.cookies.set(cookie.name, cookie.value, cookie.options);
+    return response;
+  }
+
   try {
     const result = usePresigned
       ? await handleUploadPresigned({
           body: body as HandleUploadPresignedBody,
           request: req,
           getSignedToken: async (pathname, clientPayload) => {
-            const contentType = await authorizeClientUpload(pathname, clientPayload);
+            const contentType = await authorizeClientUpload(pathname, clientPayload, grantSecret);
+            claimed = true;
             return {
               token: await issueSignedToken({
                 pathname,
@@ -149,10 +199,12 @@ export async function POST(req: NextRequest) {
           body: body as HandleUploadBody,
           request: req,
           onBeforeGenerateToken: async (pathname, clientPayload) => {
-            const contentType = await authorizeClientUpload(pathname, clientPayload);
+            const contentType = await authorizeClientUpload(pathname, clientPayload, grantSecret);
+            claimed = true;
             return {
               // The client token signs these fields so the browser cannot
-              // store a public file.
+              // store a public file. Server-side cleanup of a public file
+              // still calls the blob API directly and does not need this cookie.
               access: "private" as const,
               allowedContentTypes: [contentType],
               maximumSizeInBytes: MAX_UPLOAD_BYTES,
@@ -165,12 +217,14 @@ export async function POST(req: NextRequest) {
             await rejectPublicUpload(blob);
           },
         });
-    return NextResponse.json(result, {
-      headers: {
-        "Cache-Control": "no-store",
-        ...browserCorsHeaders(req),
-      },
-    });
+    return withGrantCookie(
+      NextResponse.json(result, {
+        headers: {
+          "Cache-Control": "no-store",
+          ...browserCorsHeaders(req),
+        },
+      })
+    );
   } catch (err) {
     const message = err instanceof Error ? err.message : "";
     const safe =
@@ -182,6 +236,6 @@ export async function POST(req: NextRequest) {
       message.startsWith("Only one DD214")
         ? message
         : "Upload was rejected.";
-    return json(req, { error: safe }, 400);
+    return withGrantCookie(json(req, { error: safe }, 400));
   }
 }

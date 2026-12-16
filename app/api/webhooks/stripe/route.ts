@@ -3,6 +3,7 @@ import Stripe from "stripe";
 import { Client } from "@notionhq/client";
 import { serviceFeeCents } from "../../../../lib/catalog";
 import { paymentConfirmationEmail } from "../../../../lib/email/Payment-Confirmation";
+import { errorSummary } from "../../../../lib/error-summary";
 import { siteOrigin } from "../../../../lib/site";
 
 export const runtime = "nodejs";
@@ -95,7 +96,7 @@ export async function POST(req: NextRequest) {
   try {
     event = stripe.webhooks.constructEvent(body, signature, webhookSecret);
   } catch (err) {
-    console.error("[stripe-webhook] Signature verification failed", err);
+    console.error("[stripe-webhook] Signature verification failed", errorSummary(err));
     return json({ error: "Invalid signature" }, 400);
   }
 
@@ -208,7 +209,7 @@ export async function POST(req: NextRequest) {
     console.log(`[stripe-webhook] Confirmation recorded for session ${session.id}`);
     return json({ received: true });
   } catch (err) {
-    console.error("[stripe-webhook] Failed to process completed checkout", err);
+    console.error("[stripe-webhook] Failed to process completed checkout", errorSummary(err));
     return json({ error: "Webhook processing failed" }, 500);
   }
 }

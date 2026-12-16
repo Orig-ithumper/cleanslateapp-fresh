@@ -182,12 +182,14 @@ test("recognizes an intake saved by the previous form", () => {
 });
 
 test("an unfinished newer intake can be opened again on the form", () => {
-  const saved = payload({ recordType: "", year: "", probationCompleted: "" });
+  const saved = payload({ recordType: "", year: "", probationCompleted: "", ssn4: "1234" });
   const draft = incompleteIntakeDraft(saved);
   assert.ok(draft);
   assert.equal(draft?.fullName, "Ada Lopez");
   assert.equal(draft?.recordType, "");
   assert.equal(draft?.selectedState, "California");
+  assert.equal(draft?.ssn4, "");
+  assert.equal(draft?.signature, null);
   assert.equal(incompleteIntakeDraft({ county: "Fresno" }), null);
 });
 

@@ -1,4 +1,3 @@
-import { Suspense } from "react";
 import type { Metadata } from "next";
 import Link from "next/link";
 import LegalDisclosure from "../components/legal-disclosure";
@@ -21,9 +20,7 @@ export default async function ConfirmationPage({
 
   return (
     <main className="min-h-screen bg-gray-50 px-4 py-10">
-      <Suspense fallback={null}>
-        <ClearIntakeDraft />
-      </Suspense>
+      <ClearIntakeDraft />
       <div className="mx-auto max-w-xl rounded-lg bg-white p-8 shadow-md">
         {paid ? (
           <>
