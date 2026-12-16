@@ -87,10 +87,13 @@ function serviceToken(): string | null {
 
 function cacheKey(intake: ValidIntake): string | null {
   if (!intake.submissionId) return null;
-  const { signature, ssn4, returnToken: _returnToken, ...rest } = intake;
+  const { signature, serverSignature, ssn4, returnToken: _returnToken, ...rest } = intake;
   const signatureMark = createHash("sha256").update(signature).digest("hex").slice(0, 16);
+  const serverMark = serverSignature
+    ? createHash("sha256").update(serverSignature).digest("hex").slice(0, 16)
+    : "";
   const ssnMark = ssn4 ? createHash("sha256").update(ssn4).digest("hex").slice(0, 16) : "";
-  return `${intake.submissionId}|${signatureMark}|${ssnMark}|${JSON.stringify(rest)}`;
+  return `${intake.submissionId}|${signatureMark}|${serverMark}|${ssnMark}|${JSON.stringify(rest)}`;
 }
 
 async function fetchWithTimeout(
@@ -117,6 +120,7 @@ async function syncToFilingEngine(params: {
   recordId: string;
   intake: ValidIntake;
   signaturePath: string;
+  serverSignaturePath: string;
   screening: ScreeningResult | null;
 }): Promise<void> {
   const configuredUrl = process.env.CASE_MASTER_API_URL?.trim() ?? "";
@@ -141,10 +145,11 @@ async function syncToFilingEngine(params: {
     "Content-Type": "application/json",
     "X-Service-Token": token,
   };
-  const { intake, recordId, signaturePath, screening } = params;
+  const { intake, recordId, signaturePath, serverSignaturePath, screening } = params;
   const answers = filingAnswers(intake, {
     notionRecordId: recordId,
     signaturePath,
+    serverSignaturePath,
     screening,
   });
 
@@ -377,6 +382,13 @@ async function createCheckout(intake: ValidIntake): Promise<CheckoutResult> {
   if (!signature.ok) {
     return { status: 422, body: { error: signature.message } };
   }
+  const serverSignature = decodeSignaturePng(intake.serverSignature);
+  if (!serverSignature.ok) {
+    return {
+      status: 422,
+      body: { error: "The mailer's signature image could not be read. Please sign again." },
+    };
+  }
 
   const uploads = [
     ...intake.courtDocs,
@@ -428,6 +440,32 @@ async function createCheckout(intake: ValidIntake): Promise<CheckoutResult> {
     };
   }
 
+  let serverSignaturePath: string;
+  try {
+    const signatureKey = intake.submissionId ?? randomUUID();
+    const blob = await put(`signatures/${signatureKey}-server.png`, serverSignature.bytes, {
+      access: "private",
+      contentType: "image/png",
+      addRandomSuffix: true,
+    });
+    if (!isPrivateBlobUrl(blob.url)) {
+      await deleteBlobWithRetry(blob.pathname, (target) => del(target));
+      await deleteBlobWithRetry(signaturePath, (target) => del(target));
+      return {
+        status: 502,
+        body: { error: "We couldn't securely save the mailer's signature. Please try again." },
+      };
+    }
+    serverSignaturePath = blob.pathname;
+  } catch (err) {
+    await deleteBlobWithRetry(signaturePath, (target) => del(target));
+    console.error("[checkout] Private mailer signature upload failed", errorSummary(err));
+    return {
+      status: 502,
+      body: { error: "We couldn't securely save the mailer's signature. Please try again." },
+    };
+  }
+
   const intakeProperties = {
     Name: { title: [{ text: { content: intake.fullName } }] },
     Email: { email: intake.email },
@@ -475,7 +513,8 @@ async function createCheckout(intake: ValidIntake): Promise<CheckoutResult> {
   } catch (err) {
     console.error("[checkout] Notion write failed", errorSummary(err));
     const removed = await deleteBlobWithRetry(signaturePath, (target) => del(target));
-    if (!removed) {
+    const removedServer = await deleteBlobWithRetry(serverSignaturePath, (target) => del(target));
+    if (!removed || !removedServer) {
       console.error(
         "[checkout] Signature blob remains after a failed save",
         submissionLabel(signaturePath)
@@ -491,7 +530,13 @@ async function createCheckout(intake: ValidIntake): Promise<CheckoutResult> {
     savedIntakes.set(key, { recordId, expires: Date.now() + 15 * 60 * 1000 });
   }
 
-  await syncToFilingEngine({ recordId, intake, signaturePath, screening });
+  await syncToFilingEngine({
+    recordId,
+    intake,
+    signaturePath,
+    serverSignaturePath,
+    screening,
+  });
   return openStripeSession(intake, service.fee, recordId);
 }
 

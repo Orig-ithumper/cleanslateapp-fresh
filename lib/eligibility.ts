@@ -38,7 +38,7 @@ export const PATHWAYS = {
   dismissalReview: "PC 1203.4 / CR-180 (attorney review)",
   infractionAuto: "PC 1203.4a / CR-180 (auto-route)",
   wobblerReview: "PC 17(b) + 1203.4 / CR-181 + CR-180 (attorney review)",
-  arrestAuto: "PC 851.91 / MC-410 (auto-route)",
+  arrestAuto: "PC 851.91 / CR-409 (CR-410 proposed order) (auto-route)",
   manual: "Manual review",
 } as const;
 
@@ -336,7 +336,7 @@ function baseRoute(input: Normalized): BaseRoute {
       family: "851.91",
       disposition: "auto",
       reasons: [
-        "The record is an arrest with no conviction. That matches Penal Code 851.91, form MC-410, which the routing guide auto-routes.",
+        "The record is an arrest with no conviction. That matches Penal Code 851.91, petition CR-409 and proposed order CR-410, which the routing guide auto-routes.",
       ],
     });
   }

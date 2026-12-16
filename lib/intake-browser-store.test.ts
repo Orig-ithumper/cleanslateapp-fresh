@@ -23,11 +23,13 @@ test("a stored draft never keeps the SSN last 4 or the signature image", () => {
       dob: "1990-01-15",
       ssn4: "9087",
       signature: SIGNATURE,
+      serverSignature: "data:image/png;base64,SERVERDATA",
     },
     NOW
   );
   assert.equal(packed.includes("9087"), false);
   assert.equal(packed.includes("SIGNATUREDATA"), false);
+  assert.equal(packed.includes("SERVERDATA"), false);
   assert.equal(packed.includes("ssn4"), false);
   assert.equal(packed.includes("signature"), false);
   const read = readBrowserDraft(packed, NOW + 1000);
@@ -72,20 +74,30 @@ test("a checkout snapshot lasts for the Stripe session", () => {
 
 test("checkout uses in-memory secrets and ignores secrets saved in the draft", () => {
   forgetCheckoutSecrets();
-  rememberCheckoutSecrets("token-1", { ssn4: "9087", signature: SIGNATURE });
+  rememberCheckoutSecrets("token-1", {
+    ssn4: "9087",
+    signature: SIGNATURE,
+    serverSignature: "data:image/png;base64,SERVERDATA",
+  });
   const merged = mergeCheckoutSecrets(
     { fullName: "Ada Lopez", ssn4: "0000", signature: "data:image/png;base64,OTHER" },
     recallCheckoutSecrets("token-1")
   );
   assert.equal(merged.ssn4, "9087");
   assert.equal(merged.signature, SIGNATURE);
+  assert.equal(merged.serverSignature, "data:image/png;base64,SERVERDATA");
   assert.equal(mergeCheckoutSecrets({ fullName: "Ada Lopez" }, null).signature, "");
+  assert.equal(mergeCheckoutSecrets({ fullName: "Ada Lopez" }, null).serverSignature, "");
   forgetCheckoutSecrets();
 });
 
 test("the confirmation page clears both drafts even without a token", () => {
   forgetCheckoutSecrets();
-  rememberCheckoutSecrets("token-1", { ssn4: "9087", signature: SIGNATURE });
+  rememberCheckoutSecrets("token-1", {
+    ssn4: "9087",
+    signature: SIGNATURE,
+    serverSignature: "data:image/png;base64,SERVERDATA",
+  });
   const keys = [INTAKE_DRAFT_KEY, "intake:token-1", "unrelated"];
   const storage = {
     get length() {

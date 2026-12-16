@@ -8,6 +8,26 @@ import {
   serviceByType,
 } from "./catalog.ts";
 import {
+  ARREST_REPORT_WARNING,
+  CASE_NUMBER_WARNING,
+  MAX_OFFENSES,
+  MAX_SERVICE_AGENCIES,
+  SERVICE_DATE_WARNING,
+  isOffenseCode,
+  isOffenseType,
+  isSanDiegoBranch,
+  isUsState,
+  matchRelief,
+  needsConvictionFacts,
+  needsReliefChoice,
+  type ReliefBasis,
+  type ReliefStatute,
+  type RestitutionStatus,
+  type SealingBasis,
+  type ServerAddressKind,
+  type ServiceMethod,
+} from "./filing-contract.ts";
+import {
   DESCRIPTION_MAX,
   INCIDENT_YEAR_START,
   MAX_ADDITIONAL_CASES,
@@ -28,11 +48,45 @@ export type FieldErrors = Partial<Record<string, string>>;
 
 export type YesNo = "" | "yes" | "no";
 
+export type MailingAddress = {
+  street: string;
+  city: string;
+  state: string;
+  zip: string;
+};
+
+export type Offense = {
+  code: string;
+  section: string;
+  offenseType: string;
+  reduceToMisdemeanor: YesNo;
+  reduceToInfraction: YesNo;
+  description: string;
+  convictionDate: string;
+};
+
+export type ServiceAgency = {
+  name: string;
+  address: MailingAddress;
+};
+
 export type AdditionalCase = {
   caseNumber: string;
+  /** Kept for the existing review screen. Same county as countyOfConviction. */
   county: string;
+  countyOfConviction: string;
   year: string;
   recordType: string;
+  convictionDate: string;
+  courtBranch: string;
+  offenses: Offense[];
+};
+
+export type IntakeWarnings = {
+  caseNumber?: string;
+  additionalCaseNumbers?: string;
+  serviceDate?: string;
+  arrestReportNumber?: string;
 };
 
 export type ValidIntake = {
@@ -52,7 +106,46 @@ export type ValidIntake = {
   countyResidence: string;
   countyFiling: string;
   countyConviction: string;
+  courtBranch: string;
   year: string;
+  convictionDate: string;
+  mailingAddress: MailingAddress;
+  alias: string;
+  driverLicense: string;
+  placeOfBirth: string;
+  probationNumber: string;
+  daCaseNumber: string;
+  offenses: Offense[];
+  reliefStatute: ReliefStatute | "";
+  reliefBasis: ReliefBasis | "";
+  interestsOfJusticeExplanation: string;
+  arrestDate: string;
+  arrestLocation: string;
+  arrestAgency: string;
+  arrestReportNumber: string;
+  arrestOffenses: string;
+  prosecutorFiled: YesNo;
+  prosecutorCharges: string;
+  sealingBasis: SealingBasis | "";
+  earlyTerminationReasons: string;
+  probationStartDate: string;
+  probationLength: string;
+  restitution: RestitutionStatus | "";
+  noNewOffenses: YesNo;
+  employment: string;
+  education: string;
+  serverName: string;
+  serverStreet: string;
+  serverCity: string;
+  serverState: string;
+  serverZip: string;
+  serverAddressKind: ServerAddressKind | "";
+  serviceMethod: ServiceMethod | "";
+  serviceDate: string;
+  serviceCity: string;
+  serviceState: string;
+  serverSignature: string;
+  serviceAgencies: ServiceAgency[];
   caseDescription: string;
   probationCompleted: YesNo;
   outstandingFines: YesNo;
@@ -82,8 +175,35 @@ const SIGNATURE_PREFIX = "data:image/png;base64,";
 const SIGN_DATE = /^[A-Za-z]+ \d{1,2}, \d{4}$/;
 
 export const STEP_FIELD_KEYS = [
-  ["serviceType", "state", "fullName", "phone", "email", "contactMethod", "dob", "ssn4"],
-  ["recordType", "caseNumber", "countyResidence", "countyFiling", "countyConviction", "year"],
+  [
+    "serviceType",
+    "state",
+    "fullName",
+    "phone",
+    "email",
+    "contactMethod",
+    "dob",
+    "ssn4",
+    "mailingAddress",
+    "alias",
+    "driverLicense",
+    "placeOfBirth",
+  ],
+  [
+    "recordType",
+    "caseNumber",
+    "countyResidence",
+    "countyFiling",
+    "countyConviction",
+    "courtBranch",
+    "year",
+    "convictionDate",
+    "offenses",
+    "reduceToMisdemeanor",
+    "reduceToInfraction",
+    "probationNumber",
+    "daCaseNumber",
+  ],
   [
     "caseDescription",
     "probationCompleted",
@@ -92,8 +212,35 @@ export const STEP_FIELD_KEYS = [
     "multipleCases",
     "additionalCases",
     "flags",
+    "reliefStatute",
+    "reliefBasis",
+    "interestsOfJusticeExplanation",
+    "arrestDate",
+    "arrestLocation",
+    "arrestAgency",
+    "arrestReportNumber",
+    "arrestOffenses",
+    "prosecutorFiled",
+    "prosecutorCharges",
+    "earlyTerminationReasons",
+    "probationStartDate",
+    "probationLength",
+    "restitution",
+    "noNewOffenses",
+    "employment",
+    "education",
   ],
   ["courtDocs", "governmentId", "veteran", "dd214"],
+  [
+    "serverName",
+    "serverAddress",
+    "serverAddressKind",
+    "serviceMethod",
+    "serviceDate",
+    "serviceCity",
+    "serviceAgencies",
+    "serverSignature",
+  ],
   ["referralSource"],
   ["agreedToTerms", "acknowledged", "signature"],
 ] as const;
@@ -180,6 +327,38 @@ export function usPhoneDigits(value: string): string | null {
 
 export const INTAKE_DRAFT_KEY = "mcs-intake-draft";
 
+export function caseNumberWarning(caseNumber: string): string | undefined {
+  return caseNumber.trim() ? undefined : CASE_NUMBER_WARNING;
+}
+
+export function serviceDateWarning(serviceDate: string): string | undefined {
+  return serviceDate.trim() ? undefined : SERVICE_DATE_WARNING;
+}
+
+export function arrestReportWarning(serviceType: string, reportNumber: string): string | undefined {
+  if (serviceType !== "Record Sealing" || reportNumber.trim()) return undefined;
+  return ARREST_REPORT_WARNING;
+}
+
+export function intakeWarnings(intake: {
+  serviceType: string;
+  caseNumber: string;
+  additionalCases: readonly { caseNumber: string }[];
+  serviceDate: string;
+  arrestReportNumber: string;
+}): IntakeWarnings {
+  const warnings: IntakeWarnings = {};
+  const primary = caseNumberWarning(intake.caseNumber);
+  if (primary) warnings.caseNumber = primary;
+  const missingExtra = intake.additionalCases.some((item) => !item.caseNumber.trim());
+  if (missingExtra) warnings.additionalCaseNumbers = CASE_NUMBER_WARNING;
+  const mailed = serviceDateWarning(intake.serviceDate);
+  if (mailed) warnings.serviceDate = mailed;
+  const report = arrestReportWarning(intake.serviceType, intake.arrestReportNumber);
+  if (report) warnings.arrestReportNumber = report;
+  return warnings;
+}
+
 export function isPreviousFormIntake(input: unknown): boolean {
   const record = asRecord(input);
   if (!record) return false;
@@ -229,7 +408,46 @@ export function incompleteIntakeDraft(input: unknown): Record<string, unknown> |
     countyResidence: record.countyResidence ?? "",
     countyFiling: record.countyFiling ?? record.county ?? "",
     countyConviction: record.countyConviction ?? "",
+    courtBranch: record.courtBranch ?? "",
     year: record.year ?? "",
+    convictionDate: record.convictionDate ?? "",
+    mailingAddress: record.mailingAddress ?? { street: "", city: "", state: "CA", zip: "" },
+    alias: record.alias ?? "",
+    driverLicense: record.driverLicense ?? "",
+    placeOfBirth: record.placeOfBirth ?? "",
+    probationNumber: record.probationNumber ?? "",
+    daCaseNumber: record.daCaseNumber ?? "",
+    offenses: Array.isArray(record.offenses) ? record.offenses : [],
+    reliefStatute: record.reliefStatute ?? "",
+    reliefBasis: record.reliefBasis ?? "",
+    interestsOfJusticeExplanation: record.interestsOfJusticeExplanation ?? "",
+    arrestDate: record.arrestDate ?? "",
+    arrestLocation: record.arrestLocation ?? "",
+    arrestAgency: record.arrestAgency ?? "",
+    arrestReportNumber: record.arrestReportNumber ?? "",
+    arrestOffenses: record.arrestOffenses ?? "",
+    prosecutorFiled: record.prosecutorFiled ?? "",
+    prosecutorCharges: record.prosecutorCharges ?? "",
+    sealingBasis: record.sealingBasis ?? "",
+    earlyTerminationReasons: record.earlyTerminationReasons ?? "",
+    probationStartDate: record.probationStartDate ?? "",
+    probationLength: record.probationLength ?? "",
+    restitution: record.restitution ?? "",
+    noNewOffenses: record.noNewOffenses ?? "",
+    employment: record.employment ?? "",
+    education: record.education ?? "",
+    serverName: record.serverName ?? "",
+    serverStreet: record.serverStreet ?? "",
+    serverCity: record.serverCity ?? "",
+    serverState: record.serverState ?? "CA",
+    serverZip: record.serverZip ?? "",
+    serverAddressKind: record.serverAddressKind ?? "",
+    serviceMethod: record.serviceMethod ?? "",
+    serviceDate: record.serviceDate ?? "",
+    serviceCity: record.serviceCity ?? "",
+    serviceState: record.serviceState ?? "",
+    serverSignature: null,
+    serviceAgencies: Array.isArray(record.serviceAgencies) ? record.serviceAgencies : [],
     caseDescription: record.caseDescription ?? "",
     probationCompleted: record.probationCompleted ?? "",
     outstandingFines: record.outstandingFines ?? "",
@@ -290,6 +508,215 @@ function boundedText(
   return value.length <= max && !hasDisallowedControls(value, allowNewlines);
 }
 
+const ISO_DATE = /^(\d{4})-(\d{2})-(\d{2})$/;
+const ZIP_CODE = /^\d{5}(?:-\d{4})?$/;
+const CODE_SECTION = /^[0-9A-Za-z.()-]{1,40}$/;
+
+function isIsoDate(value: string): boolean {
+  const match = ISO_DATE.exec(value);
+  if (!match) return false;
+  const year = Number(match[1]);
+  const month = Number(match[2]);
+  const day = Number(match[3]);
+  const date = new Date(Date.UTC(year, month - 1, day));
+  return (
+    date.getUTCFullYear() === year &&
+    date.getUTCMonth() === month - 1 &&
+    date.getUTCDate() === day &&
+    year >= 1900 &&
+    year <= 2100
+  );
+}
+
+function isNotFutureDate(value: string, now: Date): boolean {
+  if (!isIsoDate(value)) return false;
+  const today = calendarParts(now);
+  const year = Number(value.slice(0, 4));
+  const month = Number(value.slice(5, 7));
+  const day = Number(value.slice(8, 10));
+  if (year !== today.year) return year < today.year;
+  if (month !== today.month) return month < today.month;
+  return day <= today.day;
+}
+
+function optionalLine(
+  value: unknown,
+  max: number,
+  errors: FieldErrors,
+  key: string,
+  message: string
+): string {
+  const line = text(value);
+  if (line && !boundedText(line, max, false)) errors[key] = message;
+  return errors[key] ? "" : line;
+}
+
+function optionalNote(
+  value: unknown,
+  max: number,
+  errors: FieldErrors,
+  key: string,
+  message: string
+): string {
+  const line = text(value);
+  if (line && !boundedText(line, max, true)) errors[key] = message;
+  return errors[key] ? "" : line;
+}
+
+function readAddress(
+  source: Record<string, unknown> | null,
+  errors: FieldErrors,
+  key: string,
+  label: string
+): MailingAddress {
+  const street = text(source?.street);
+  const city = text(source?.city);
+  const state = text(source?.state).toUpperCase();
+  const zip = text(source?.zip);
+  if (!street || street.length < 2 || !boundedText(street, 120, false)) {
+    errors[key] = `${label}: enter the street address.`;
+  } else if (!city || city.length < 2 || !boundedText(city, 60, false)) {
+    errors[key] = `${label}: enter the city.`;
+  } else if (!isUsState(state)) {
+    errors[key] = `${label}: select a state.`;
+  } else if (!ZIP_CODE.test(zip)) {
+    errors[key] = `${label}: enter a 5-digit ZIP code.`;
+  }
+  return {
+    street,
+    city,
+    state: isUsState(state) ? state : "",
+    zip,
+  };
+}
+
+function offenseIsBlank(row: Record<string, unknown>): boolean {
+  return !text(row.code) && !text(row.section) && !text(row.description) && !text(row.offenseType);
+}
+
+function readOffenses(
+  value: unknown,
+  errors: FieldErrors,
+  key: string,
+  required: boolean,
+  convictionDate: string,
+  reduceToMisdemeanor: YesNo,
+  reduceToInfraction: YesNo,
+  fallbackType: string
+): Offense[] {
+  if (value !== undefined && value !== null && !Array.isArray(value)) {
+    errors[key] = "Offenses could not be read.";
+    return [];
+  }
+  const rows = Array.isArray(value) ? value : [];
+  if (rows.length > MAX_OFFENSES) {
+    errors[key] = `You can list up to ${MAX_OFFENSES} code sections.`;
+    return [];
+  }
+  const offenses: Offense[] = [];
+  for (const item of rows) {
+    const row = asRecord(item);
+    if (!row || offenseIsBlank(row)) continue;
+    const code = text(row.code);
+    const section = text(row.section);
+    const description = text(row.description);
+    let offenseType = text(row.offenseType);
+    if (!offenseType && isOffenseType(fallbackType)) offenseType = fallbackType;
+    if (!isOffenseCode(code)) {
+      errors[key] = "Select Penal Code, Vehicle Code, or Health and Safety Code.";
+      return offenses;
+    }
+    if (!CODE_SECTION.test(section)) {
+      errors[key] = "Enter the code section, such as 484(a).";
+      return offenses;
+    }
+    if (!isOffenseType(offenseType)) {
+      errors[key] = "Select whether that offense was a misdemeanor, felony, or infraction.";
+      return offenses;
+    }
+    if (description && !boundedText(description, 200, false)) {
+      errors[key] = "Keep each offense description under 200 characters.";
+      return offenses;
+    }
+    offenses.push({
+      code,
+      section,
+      offenseType,
+      reduceToMisdemeanor,
+      reduceToInfraction,
+      description,
+      convictionDate,
+    });
+  }
+  if (required && offenses.length === 0 && !errors[key]) {
+    errors[key] = "Enter at least one code and section.";
+  }
+  return offenses;
+}
+
+function readYesNoFlag(value: unknown, errors: FieldErrors, key: string, required: boolean): YesNo {
+  const parsed = yesNo(value);
+  if (parsed === null || (required && !parsed)) {
+    errors[key] = "Choose Yes or No.";
+    return "";
+  }
+  return parsed || "no";
+}
+
+function readAgencies(value: unknown, errors: FieldErrors): ServiceAgency[] {
+  if (value === undefined || value === null || (Array.isArray(value) && value.length === 0)) {
+    return [];
+  }
+  if (!Array.isArray(value)) {
+    errors.serviceAgencies = "The offices to serve could not be read.";
+    return [];
+  }
+  if (value.length > MAX_SERVICE_AGENCIES) {
+    errors.serviceAgencies = `You can list up to ${MAX_SERVICE_AGENCIES} offices.`;
+    return [];
+  }
+  const agencies: ServiceAgency[] = [];
+  for (const [index, item] of value.entries()) {
+    const row = asRecord(item);
+    if (!row) {
+      errors.serviceAgencies = "The offices to serve could not be read.";
+      return [];
+    }
+    const name = text(row.name);
+    const address = asRecord(row.address);
+    const street = text(address?.street ?? row.street);
+    const city = text(address?.city ?? row.city);
+    const state = text(address?.state ?? row.state);
+    const zip = text(address?.zip ?? row.zip);
+    if (!name && !street && !city && !state && !zip) continue;
+    if (!name || !boundedText(name, 120, false)) {
+      errors.serviceAgencies = `Office ${index + 1}: enter the office name.`;
+      return agencies;
+    }
+    const local: FieldErrors = {};
+    const parsed = readAddress(
+      { street, city, state, zip },
+      local,
+      "address",
+      `Office ${index + 1}`
+    );
+    if (local.address) {
+      errors.serviceAgencies = local.address;
+      return agencies;
+    }
+    agencies.push({ name, address: parsed });
+  }
+  return agencies;
+}
+
+function isSignatureImage(value: string): boolean {
+  return (
+    value.startsWith(SIGNATURE_PREFIX) &&
+    value.length >= SIGNATURE_PREFIX.length + 32 &&
+    value.length <= 1_400_000
+  );
+}
+
 export function validateIntake(
   input: unknown,
   now = new Date()
@@ -348,7 +775,9 @@ export function validateIntake(
   const ssnDigits = ssnRaw.replace(/\D/g, "");
   let ssn4: string | null = null;
   if (ssnRaw) {
-    if (ssnDigits.length !== 4 || ssnDigits !== ssnRaw) {
+    if (ssnDigits.length > 4) {
+      errors.ssn4 = "Enter only the last 4 digits. Do not enter a full Social Security number.";
+    } else if (ssnDigits.length !== 4 || ssnDigits !== ssnRaw) {
       errors.ssn4 = "Last 4 of SSN must be 4 digits.";
     } else {
       ssn4 = ssnDigits;
@@ -380,8 +809,20 @@ export function validateIntake(
   } else if (!isCaCounty(countyFiling)) {
     errors.countyFiling = "Select a California county.";
   }
-  if (countyConviction && !isCaCounty(countyConviction)) {
+  if (!countyConviction) {
+    errors.countyConviction = "County of conviction is required";
+  } else if (!isCaCounty(countyConviction)) {
     errors.countyConviction = "Select a California county.";
+  }
+
+  let courtBranch = text(record.courtBranch);
+  if (countyConviction === "San Diego") {
+    if (!isSanDiegoBranch(courtBranch)) {
+      errors.courtBranch = "Select the San Diego courthouse.";
+    }
+  } else if (courtBranch && !boundedText(courtBranch, 80, false)) {
+    errors.courtBranch = "Enter the courthouse name.";
+    courtBranch = "";
   }
 
   const currentYear = calendarParts(now).year;
@@ -403,6 +844,236 @@ export function validateIntake(
   if (!currentlyOnProbation) errors.currentlyOnProbation = "Choose Yes or No.";
   if (!multipleCases) errors.multipleCases = "Choose Yes or No.";
 
+  const serviceName = service?.value ?? "";
+  const needsFacts = needsConvictionFacts(serviceName);
+  const askReduction =
+    serviceName === "Felony Reduction (17(b))" || recordType === "Felony";
+  const reduceToMisdemeanor = askReduction
+    ? readYesNoFlag(record.reduceToMisdemeanor, errors, "reduceToMisdemeanor", true)
+    : "no";
+  const reduceToInfraction = askReduction
+    ? readYesNoFlag(record.reduceToInfraction, errors, "reduceToInfraction", true)
+    : "no";
+
+  const convictionDate = text(record.convictionDate);
+  if (needsFacts) {
+    if (!convictionDate) {
+      errors.convictionDate = "Enter the date of conviction.";
+    } else if (!isNotFutureDate(convictionDate, now)) {
+      errors.convictionDate = "Enter a real conviction date that is not in the future.";
+    }
+  } else if (convictionDate && !isNotFutureDate(convictionDate, now)) {
+    errors.convictionDate = "Enter a real conviction date that is not in the future.";
+  }
+
+  const mailingSource =
+    asRecord(record.mailingAddress) ??
+    ({
+      street: record.mailingStreet,
+      city: record.mailingCity,
+      state: record.mailingState,
+      zip: record.mailingZip,
+    } as Record<string, unknown>);
+  const mailingAddress = readAddress(mailingSource, errors, "mailingAddress", "Mailing address");
+
+  const alias = optionalLine(record.alias, 120, errors, "alias", "Keep other names under 120 characters.");
+  const driverLicense = optionalLine(
+    record.driverLicense,
+    20,
+    errors,
+    "driverLicense",
+    "Enter a driver license number, or leave it blank."
+  );
+  if (
+    driverLicense &&
+    !/[A-Za-z]/.test(driverLicense) &&
+    driverLicense.replace(/\D/g, "").length >= 9
+  ) {
+    errors.driverLicense = "Enter a driver license number, not a Social Security number.";
+  }
+  const placeOfBirth = optionalLine(
+    record.placeOfBirth,
+    80,
+    errors,
+    "placeOfBirth",
+    "Keep place of birth under 80 characters."
+  );
+  const probationNumber = optionalLine(
+    record.probationNumber,
+    40,
+    errors,
+    "probationNumber",
+    "Enter a shorter probation number."
+  );
+  const daCaseNumber = optionalLine(
+    record.daCaseNumber,
+    40,
+    errors,
+    "daCaseNumber",
+    "Enter a shorter district attorney case number."
+  );
+
+  const offenses = readOffenses(
+    record.offenses,
+    errors,
+    "offenses",
+    needsFacts,
+    needsFacts ? convictionDate : "",
+    reduceToMisdemeanor,
+    reduceToInfraction,
+    recordType
+  );
+
+  let reliefStatute: ReliefStatute | "" = "";
+  let reliefBasis: ReliefBasis | "" = "";
+  let sealingBasis: SealingBasis | "" = "";
+  if (serviceName === "Early Termination of Probation") {
+    reliefStatute = "1203.3";
+  } else if (serviceName === "Record Sealing") {
+    const selected = text(record.sealingBasis);
+    if (selected !== "matter_of_right" && selected !== "interests_of_justice") {
+      errors.sealingBasis = "Choose how you are asking the court to seal the arrest.";
+    } else {
+      sealingBasis = selected;
+      if (selected === "interests_of_justice") reliefBasis = "interests_of_justice";
+    }
+  } else if (needsReliefChoice(serviceName)) {
+    const statute = text(record.reliefStatute);
+    const basis = text(record.reliefBasis);
+    const matched = matchRelief(serviceName, statute, basis);
+    if (!matched) {
+      errors.reliefStatute = "Choose the statement that matches what you are asking the court to do.";
+    } else {
+      reliefStatute = matched.statute;
+      reliefBasis = matched.basis;
+    }
+  }
+
+  const interestsOfJusticeExplanation = text(record.interestsOfJusticeExplanation);
+  const needsExplanation =
+    reliefBasis === "interests_of_justice" ||
+    reliefStatute === "1203.42" ||
+    reliefStatute === "1203.49";
+  if (needsExplanation && !interestsOfJusticeExplanation) {
+    errors.interestsOfJusticeExplanation = "Add a short explanation for the court.";
+  } else if (
+    interestsOfJusticeExplanation &&
+    !boundedText(interestsOfJusticeExplanation, 1500, true)
+  ) {
+    errors.interestsOfJusticeExplanation = "Keep the explanation under 1,500 characters.";
+  }
+
+  const arrestDate = text(record.arrestDate);
+  const arrestLocation = text(record.arrestLocation);
+  const arrestAgency = text(record.arrestAgency);
+  const arrestReportNumber = text(record.arrestReportNumber);
+  const arrestOffenses = text(record.arrestOffenses);
+  const prosecutorCharges = text(record.prosecutorCharges);
+  let prosecutorFiled: YesNo = "";
+  if (serviceName === "Record Sealing") {
+    if (!arrestDate) errors.arrestDate = "Enter the date of the arrest.";
+    else if (!isNotFutureDate(arrestDate, now)) {
+      errors.arrestDate = "Enter a real arrest date that is not in the future.";
+    }
+    if (!arrestLocation || !boundedText(arrestLocation, 120, false)) {
+      errors.arrestLocation = "Enter the city and county of the arrest.";
+    }
+    if (!arrestAgency || !boundedText(arrestAgency, 120, false)) {
+      errors.arrestAgency = "Enter the agency that arrested you.";
+    }
+    if (arrestReportNumber && !boundedText(arrestReportNumber, 40, false)) {
+      errors.arrestReportNumber = "Enter a shorter report number.";
+    }
+    if (!arrestOffenses || !boundedText(arrestOffenses, 500, true)) {
+      errors.arrestOffenses = "List the offenses you were arrested for.";
+    }
+    const filed = yesNo(record.prosecutorFiled);
+    if (!filed) errors.prosecutorFiled = "Choose Yes or No.";
+    else prosecutorFiled = filed;
+    if (prosecutorFiled === "yes" && (!prosecutorCharges || !boundedText(prosecutorCharges, 500, true))) {
+      errors.prosecutorCharges = "List the charges the prosecutor filed.";
+    } else if (prosecutorCharges && !boundedText(prosecutorCharges, 500, true)) {
+      errors.prosecutorCharges = "Keep the charges under 500 characters.";
+    }
+  }
+
+  const earlyTerminationReasons = optionalNote(
+    record.earlyTerminationReasons,
+    2000,
+    errors,
+    "earlyTerminationReasons",
+    "Keep that explanation under 2,000 characters."
+  );
+  if (serviceName === "Early Termination of Probation" && !earlyTerminationReasons && !errors.earlyTerminationReasons) {
+    errors.earlyTerminationReasons = "Describe why you are asking to end probation early.";
+  }
+  const probationStartDate = text(record.probationStartDate);
+  if (probationStartDate && !isNotFutureDate(probationStartDate, now)) {
+    errors.probationStartDate = "Enter a real probation start date that is not in the future.";
+  }
+  const probationLength = optionalLine(
+    record.probationLength,
+    80,
+    errors,
+    "probationLength",
+    "Keep the length of probation short, such as 2 years."
+  );
+  const restitutionRaw = text(record.restitution);
+  let restitution: RestitutionStatus | "" = "";
+  if (restitutionRaw && restitutionRaw !== "paid" && restitutionRaw !== "none") {
+    errors.restitution = "Choose whether restitution was paid or was not ordered.";
+  } else {
+    restitution = restitutionRaw as RestitutionStatus | "";
+  }
+  const noNewParsed = yesNo(record.noNewOffenses);
+  if (noNewParsed === null) errors.noNewOffenses = "Choose Yes or No.";
+  const noNewOffenses: YesNo = noNewParsed ?? "";
+  const employment = optionalNote(record.employment, 500, errors, "employment", "Keep the work note under 500 characters.");
+  const education = optionalNote(record.education, 500, errors, "education", "Keep the school note under 500 characters.");
+
+  const serverName = text(record.serverName);
+  if (!serverName || serverName.length < 2 || !boundedText(serverName, 120, false)) {
+    errors.serverName = "Enter the name of the person who will mail the papers.";
+  }
+  const serverAddress = readAddress(
+    {
+      street: record.serverStreet,
+      city: record.serverCity,
+      state: record.serverState,
+      zip: record.serverZip,
+    },
+    errors,
+    "serverAddress",
+    "Mailer's address"
+  );
+  const addressKind = text(record.serverAddressKind);
+  let serverAddressKind: ServerAddressKind | "" = "";
+  if (addressKind !== "home" && addressKind !== "business") {
+    errors.serverAddressKind = "Choose home or business for the mailer's address.";
+  } else {
+    serverAddressKind = addressKind;
+  }
+  const method = text(record.serviceMethod);
+  let serviceMethod: ServiceMethod | "" = "";
+  if (method !== "usps" && method !== "mail_drop" && method !== "personal") {
+    errors.serviceMethod = "Choose how the papers will be sent.";
+  } else {
+    serviceMethod = method;
+  }
+  const serviceDate = text(record.serviceDate);
+  if (serviceDate && !isNotFutureDate(serviceDate, now)) {
+    errors.serviceDate = "Enter the date the papers were actually mailed, or leave it blank.";
+  }
+  const serviceCity = optionalLine(record.serviceCity, 60, errors, "serviceCity", "Enter the city where the papers will be mailed.");
+  const serviceStateRaw = text(record.serviceState).toUpperCase();
+  let serviceState = "";
+  if (serviceStateRaw && !isUsState(serviceStateRaw)) {
+    errors.serviceCity = "Select the state where the papers will be mailed.";
+  } else {
+    serviceState = serviceStateRaw;
+  }
+  const serviceAgencies = readAgencies(record.serviceAgencies, errors);
+
   const additionalCases: AdditionalCase[] = [];
   const rawCases = record.additionalCases;
   if (multipleCases === "yes") {
@@ -413,31 +1084,67 @@ export function validateIntake(
         errors.additionalCases = `You can add up to ${MAX_ADDITIONAL_CASES} additional cases.`;
       } else {
         rawCases.forEach((item, index) => {
+          if (errors.additionalCases) return;
           const row = asRecord(item);
           if (!row) {
             errors.additionalCases = "Additional cases could not be read.";
             return;
           }
           const rowNumber = text(row.caseNumber);
-          const rowCounty = text(row.county);
+          const rowCounty = text(row.countyOfConviction) || text(row.county);
           const rowYear = text(row.year);
           const rowType = text(row.recordType);
-          if (!rowNumber && !rowCounty && !rowYear && !rowType) return;
+          const rowDate = text(row.convictionDate);
+          const rowBranch = text(row.courtBranch);
+          const rowOffenseBlank = !Array.isArray(row.offenses) || row.offenses.every((entry) => {
+            const offense = asRecord(entry);
+            return !offense || offenseIsBlank(offense);
+          });
+          if (!rowNumber && !rowCounty && !rowYear && !rowType && !rowDate && !rowBranch && rowOffenseBlank) {
+            return;
+          }
           const label = `Additional case ${index + 1}`;
           if (rowNumber && !boundedText(rowNumber, 80, false)) {
             errors.additionalCases = `${label}: enter a valid case number.`;
-          } else if (rowCounty && !isCaCounty(rowCounty)) {
+          } else if (!rowCounty || !isCaCounty(rowCounty)) {
             errors.additionalCases = `${label}: select a California county.`;
-          } else if (yearError(rowYear, currentYear)) {
+          } else if (rowYear && yearError(rowYear, currentYear)) {
             errors.additionalCases = `${label}: select a year from ${INCIDENT_YEAR_START} through ${currentYear}.`;
           } else if (rowType && !isRecordType(rowType)) {
             errors.additionalCases = `${label}: select a type of record.`;
+          } else if (rowCounty === "San Diego" && !isSanDiegoBranch(rowBranch)) {
+            errors.additionalCases = `${label}: select the San Diego courthouse.`;
+          } else if (rowBranch && rowCounty !== "San Diego" && !boundedText(rowBranch, 80, false)) {
+            errors.additionalCases = `${label}: enter the courthouse name.`;
+          } else if (needsFacts && !rowDate) {
+            errors.additionalCases = `${label}: enter the date of conviction.`;
+          } else if (needsFacts && !isNotFutureDate(rowDate, now)) {
+            errors.additionalCases = `${label}: enter a real conviction date that is not in the future.`;
           } else {
+            const local: FieldErrors = {};
+            const rowOffenses = readOffenses(
+              row.offenses,
+              local,
+              "offenses",
+              needsFacts,
+              rowDate,
+              reduceToMisdemeanor,
+              reduceToInfraction,
+              rowType || recordType
+            );
+            if (local.offenses) {
+              errors.additionalCases = `${label}: ${local.offenses}`;
+              return;
+            }
             additionalCases.push({
               caseNumber: rowNumber,
               county: rowCounty,
+              countyOfConviction: rowCounty,
               year: rowYear,
               recordType: rowType,
+              convictionDate: needsFacts ? rowDate : rowDate && isNotFutureDate(rowDate, now) ? rowDate : "",
+              courtBranch: rowBranch,
+              offenses: rowOffenses,
             });
           }
         });
@@ -479,12 +1186,16 @@ export function validateIntake(
       : null;
 
   const signature = typeof record.signature === "string" ? record.signature : "";
-  if (
-    !signature.startsWith(SIGNATURE_PREFIX) ||
-    signature.length < SIGNATURE_PREFIX.length + 32 ||
-    signature.length > 1_400_000
-  ) {
+  if (!isSignatureImage(signature)) {
     errors.signature = "Signature is required";
+  }
+  const serverSignature = typeof record.serverSignature === "string" ? record.serverSignature : "";
+  if (!isSignatureImage(serverSignature)) {
+    errors.serverSignature =
+      "The person who will mail the papers must sign here. This is not your signature.";
+  } else if (signature && serverSignature === signature) {
+    errors.serverSignature =
+      "The mailer's signature has to be a different person, not a copy of your signature.";
   }
 
   if (record.agreedToTerms !== true) {
@@ -548,7 +1259,49 @@ export function validateIntake(
       countyResidence,
       countyFiling,
       countyConviction,
+      courtBranch,
       year,
+      convictionDate: needsFacts ? convictionDate : convictionDate && isNotFutureDate(convictionDate, now) ? convictionDate : "",
+      mailingAddress,
+      alias,
+      driverLicense: errors.driverLicense ? "" : driverLicense,
+      placeOfBirth,
+      probationNumber,
+      daCaseNumber,
+      offenses,
+      reliefStatute,
+      reliefBasis,
+      interestsOfJusticeExplanation: needsExplanation || interestsOfJusticeExplanation
+        ? interestsOfJusticeExplanation
+        : "",
+      arrestDate: serviceName === "Record Sealing" ? arrestDate : "",
+      arrestLocation: serviceName === "Record Sealing" ? arrestLocation : "",
+      arrestAgency: serviceName === "Record Sealing" ? arrestAgency : "",
+      arrestReportNumber: serviceName === "Record Sealing" ? arrestReportNumber : "",
+      arrestOffenses: serviceName === "Record Sealing" ? arrestOffenses : "",
+      prosecutorFiled: serviceName === "Record Sealing" ? prosecutorFiled : "",
+      prosecutorCharges: serviceName === "Record Sealing" && prosecutorFiled === "yes" ? prosecutorCharges : "",
+      sealingBasis,
+      earlyTerminationReasons:
+        serviceName === "Early Termination of Probation" ? earlyTerminationReasons : earlyTerminationReasons,
+      probationStartDate,
+      probationLength,
+      restitution,
+      noNewOffenses,
+      employment,
+      education,
+      serverName,
+      serverStreet: serverAddress.street,
+      serverCity: serverAddress.city,
+      serverState: serverAddress.state,
+      serverZip: serverAddress.zip,
+      serverAddressKind,
+      serviceMethod,
+      serviceDate,
+      serviceCity,
+      serviceState,
+      serverSignature,
+      serviceAgencies,
       caseDescription,
       probationCompleted,
       outstandingFines,

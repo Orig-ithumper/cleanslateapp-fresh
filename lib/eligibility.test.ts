@@ -93,6 +93,11 @@ test("routing-guide rows map onto this form", () => {
   });
   assert.equal(arrest.status, "Likely eligible");
   assert.equal(arrest.pathway, PATHWAYS.arrestAuto);
+  assert.match(arrest.pathway, /CR-409/);
+  assert.match(arrest.pathway, /CR-410/);
+  assert.doesNotMatch(arrest.pathway, /MC-410/);
+  assert.match(arrest.reasons.join(" "), /CR-409/);
+  assert.doesNotMatch(arrest.reasons.join(" "), /MC-410/);
   assert.equal(arrest.needsAttorneyReview, false);
 
   const other = screen({ recordType: "Other", probationCompleted: "", currentlyOnProbation: "" });

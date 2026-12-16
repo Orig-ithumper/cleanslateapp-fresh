@@ -1,6 +1,12 @@
 import assert from "node:assert/strict";
 import test from "node:test";
-import { errorsForStep, incompleteIntakeDraft, isPreviousFormIntake, validateIntake } from "./intake-validation.ts";
+import {
+  errorsForStep,
+  incompleteIntakeDraft,
+  intakeWarnings,
+  isPreviousFormIntake,
+  validateIntake,
+} from "./intake-validation.ts";
 
 const NOW = new Date("2026-12-13T20:00:00.000Z");
 const SUBMISSION_ID = "11111111-1111-4111-8111-111111111111";
@@ -24,6 +30,31 @@ function payload(overrides: Record<string, unknown> = {}) {
     countyFiling: "Los Angeles",
     countyConviction: "Orange",
     year: "2018",
+    convictionDate: "2018-06-01",
+    mailingAddress: {
+      street: "1 Example Street",
+      city: "Oakland",
+      state: "CA",
+      zip: "94612",
+    },
+    offenses: [
+      {
+        code: "Penal",
+        section: "484(a)",
+        offenseType: "Misdemeanor",
+        description: "Example petty theft",
+      },
+    ],
+    reliefStatute: "1203.4",
+    reliefBasis: "fulfilled",
+    serverName: "Jordan Mailer",
+    serverStreet: "2 Example Avenue",
+    serverCity: "Oakland",
+    serverState: "CA",
+    serverZip: "94612",
+    serverAddressKind: "home",
+    serviceMethod: "usps",
+    serverSignature: `data:image/png;base64,${"b".repeat(40)}`,
     caseDescription: "Stopped for a citation in 2018.",
     probationCompleted: "yes",
     outstandingFines: "no",
@@ -35,6 +66,8 @@ function payload(overrides: Record<string, unknown> = {}) {
         county: "Kern",
         year: "2016",
         recordType: "Infraction",
+        convictionDate: "2016-04-02",
+        offenses: [{ code: "Vehicle", section: "12500", offenseType: "Infraction" }],
       },
     ],
     courtDocs: [`intake-uploads/${SUBMISSION_ID}/court/packet-abc123.pdf`],
@@ -95,7 +128,6 @@ test("allows a blank case number, contact method, SSN, and description", () => {
       caseNumber: "",
       contactMethod: "",
       ssn4: "",
-      countyConviction: "",
       caseDescription: "",
       referralSource: "",
       veteran: "",
@@ -246,7 +278,14 @@ test("drops a blank additional-case row and keeps a filled one", () => {
     payload({
       additionalCases: [
         { caseNumber: "", county: "", year: "", recordType: "" },
-        { caseNumber: "A-1", county: "Kern", year: "2015", recordType: "Other" },
+        {
+          caseNumber: "A-1",
+          county: "Kern",
+          year: "2015",
+          recordType: "Other",
+          convictionDate: "2015-01-02",
+          offenses: [{ code: "Penal", section: "415", offenseType: "Misdemeanor" }],
+        },
       ],
     }),
     NOW
@@ -309,6 +348,70 @@ test("rejects a DD214 stored outside the DD214 folder", () => {
   assert.equal(result.ok, false);
   if (result.ok) return;
   assert.equal(result.errors.dd214, "Upload the DD214 again from this form.");
+});
+
+test("warns when a case number is missing and still accepts the intake", () => {
+  const result = validateIntake(payload({ caseNumber: "  " }), NOW);
+  assert.equal(result.ok, true);
+  if (!result.ok) return;
+  assert.equal(result.value.caseNumber, "");
+  assert.match(intakeWarnings(result.value).caseNumber ?? "", /cannot be printed/);
+});
+
+test("rejects a full Social Security number and a copied mailer signature", () => {
+  const fullNumber = validateIntake(payload({ ssn4: "123-45-6789" }), NOW);
+  assert.equal(fullNumber.ok, false);
+  if (!fullNumber.ok) {
+    assert.match(fullNumber.errors.ssn4 ?? "", /full Social Security number/);
+  }
+  const sameInk = `data:image/png;base64,${"c".repeat(40)}`;
+  const copied = validateIntake(
+    payload({ signature: sameInk, serverSignature: sameInk }),
+    NOW
+  );
+  assert.equal(copied.ok, false);
+  if (!copied.ok) assert.match(copied.errors.serverSignature ?? "", /different person/);
+});
+
+test("San Diego expungement needs a courthouse and a real conviction date", () => {
+  const missing = validateIntake(
+    payload({ countyConviction: "San Diego", convictionDate: "2018-13-40" }),
+    NOW
+  );
+  assert.equal(missing.ok, false);
+  if (missing.ok) return;
+  assert.equal(missing.errors.courtBranch, "Select the San Diego courthouse.");
+  assert.match(missing.errors.convictionDate ?? "", /conviction date/);
+});
+
+test("record sealing collects the arrest and not a conviction statute", () => {
+  const result = validateIntake(
+    payload({
+      serviceType: "Record Sealing",
+      recordType: "Arrest Only",
+      probationCompleted: "no",
+      currentlyOnProbation: "no",
+      multipleCases: "no",
+      reliefStatute: "",
+      reliefBasis: "",
+      offenses: [],
+      convictionDate: "",
+      sealingBasis: "interests_of_justice",
+      interestsOfJusticeExplanation: "Example explanation for a fake arrest.",
+      arrestDate: "2020-03-04",
+      arrestLocation: "Fresno",
+      arrestAgency: "Example Police Department",
+      arrestOffenses: "Example arrest only",
+      prosecutorFiled: "no",
+    }),
+    NOW
+  );
+  assert.equal(result.ok, true);
+  if (!result.ok) return;
+  assert.equal(result.value.reliefStatute, "");
+  assert.equal(result.value.reliefBasis, "interests_of_justice");
+  assert.equal(result.value.arrestAgency, "Example Police Department");
+  assert.match(intakeWarnings(result.value).arrestReportNumber ?? "", /report number/);
 });
 
 test("rejects an answer that is not yes or no for the veteran question", () => {

@@ -6,8 +6,9 @@
 export const STEP_LABELS = [
   "Client Info",
   "Case Info",
-  "Case Details",
+  "Your Request",
   "Documents",
+  "Who Mails",
   "Referral",
   "Terms & Sign",
 ] as const;
@@ -15,11 +16,25 @@ export const STEP_LABELS = [
 export const STEP_HEADINGS = [
   "Client Information",
   "Case Information",
-  "Case Details",
+  "What You Are Asking",
   "Document Uploads",
+  "Who Will Mail the Papers",
   "How Did You Find Us?",
   "Terms & Signature",
 ] as const;
+
+/** Short labels under the progress dots. Hidden on small screens. */
+export const STEP_LABEL_LINES = [
+  ["Client", "Info"],
+  ["Case", "Info"],
+  ["Your", "Request"],
+  ["Documents"],
+  ["Who", "Mails"],
+  ["Referral"],
+  ["Terms", "& Sign"],
+] as const;
+
+export const LAST_INTAKE_STEP = STEP_LABELS.length - 1;
 
 export const CA_COUNTIES = [
   "Alameda",

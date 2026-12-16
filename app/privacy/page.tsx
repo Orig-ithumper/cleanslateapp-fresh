@@ -22,9 +22,11 @@ export default function PrivacyPage() {
         <ul>
           <li>
             <strong>Intake details you enter:</strong> name, date of birth, email, phone,
-            preferred contact method, the optional last 4 digits of your Social Security
-            number, case counties, case number, record type, a description of the case,
-            eligibility answers, how you heard about us, and an electronic signature.
+            preferred contact method, mailing address, the optional last 4 digits of
+            your Social Security number (never the full number), case counties, case
+            number, conviction or arrest details, the code sections you enter, who will
+            mail the court papers and the signature of that person, eligibility answers, how
+            you heard about us, and your electronic signature.
             The last 4 digits of your Social Security number are not saved in our Notion
             workspace. They are sent only to our private case system when that system is
             connected.
