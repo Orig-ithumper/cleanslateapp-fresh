@@ -161,7 +161,13 @@ export function matchRelief(serviceType: string, statute: string, basis: string)
   );
 }
 
-export function reliefSummary(statute: string, basis: string): string {
+export function reliefSummary(statute: string, basis: string, sealingBasis = ""): string {
+  if (sealingBasis === "matter_of_right") {
+    return "Seal the arrest as a matter of right. I was not convicted.";
+  }
+  if (sealingBasis === "interests_of_justice" || (!statute && basis === "interests_of_justice")) {
+    return "Ask the court to seal the arrest in the interests of justice.";
+  }
   const found = [...EXPUNGEMENT_RELIEF, FELONY_REDUCTION_ONLY].find(
     (choice) => choice.statute === statute && choice.basis === basis
   );

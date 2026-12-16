@@ -384,6 +384,88 @@ test("San Diego expungement needs a courthouse and a real conviction date", () =
   assert.match(missing.errors.convictionDate ?? "", /conviction date/);
 });
 
+test("a changed service does not keep the previous request's facts", () => {
+  const result = validateIntake(
+    payload({
+      earlyTerminationReasons: "This belongs on a different request.",
+      noNewOffenses: "yes",
+      employment: "Example job",
+      probationStartDate: "2019-01-01",
+      restitution: "paid",
+      convictionDate: "2018-06-01",
+    }),
+    NOW
+  );
+  assert.equal(result.ok, true);
+  if (!result.ok) return;
+  assert.equal(result.value.earlyTerminationReasons, "");
+  assert.equal(result.value.noNewOffenses, "");
+  assert.equal(result.value.employment, "");
+  assert.equal(result.value.probationStartDate, "");
+  assert.equal(result.value.restitution, "");
+  assert.equal(result.value.convictionDate, "2018-06-01");
+});
+
+test("an additional felony keeps its own reduction answers", () => {
+  const result = validateIntake(
+    payload({
+      serviceType: "Felony Reduction (17(b))",
+      recordType: "Felony",
+      reduceToMisdemeanor: "yes",
+      reduceToInfraction: "no",
+      reliefStatute: "17(b)",
+      reliefBasis: "",
+      offenses: [{ code: "Penal", section: "459", offenseType: "Felony" }],
+      additionalCases: [
+        {
+          caseNumber: "FAKE-2",
+          county: "Kern",
+          recordType: "Felony",
+          convictionDate: "2016-04-02",
+          reduceToMisdemeanor: "no",
+          reduceToInfraction: "yes",
+          offenses: [{ code: "Penal", section: "487", offenseType: "Felony" }],
+        },
+        {
+          caseNumber: "FAKE-3",
+          county: "Kern",
+          recordType: "Misdemeanor",
+          convictionDate: "2015-02-02",
+          reduceToMisdemeanor: "yes",
+          reduceToInfraction: "yes",
+          offenses: [{ code: "Penal", section: "484(a)", offenseType: "Misdemeanor" }],
+        },
+      ],
+    }),
+    NOW
+  );
+  assert.equal(result.ok, true);
+  if (!result.ok) return;
+  assert.equal(result.value.additionalCases[0]?.offenses[0]?.reduceToMisdemeanor, "no");
+  assert.equal(result.value.additionalCases[0]?.offenses[0]?.reduceToInfraction, "yes");
+  assert.equal(result.value.additionalCases[1]?.offenses[0]?.reduceToMisdemeanor, "no");
+  assert.equal(result.value.additionalCases[1]?.offenses[0]?.reduceToInfraction, "no");
+});
+
+test("an additional case needs its own record type", () => {
+  const result = validateIntake(
+    payload({
+      additionalCases: [
+        {
+          caseNumber: "FAKE-2",
+          county: "Kern",
+          convictionDate: "2016-04-02",
+          offenses: [{ code: "Penal", section: "415", offenseType: "Misdemeanor" }],
+        },
+      ],
+    }),
+    NOW
+  );
+  assert.equal(result.ok, false);
+  if (result.ok) return;
+  assert.match(result.errors.additionalCases ?? "", /type of record/);
+});
+
 test("record sealing collects the arrest and not a conviction statute", () => {
   const result = validateIntake(
     payload({
@@ -410,8 +492,39 @@ test("record sealing collects the arrest and not a conviction statute", () => {
   if (!result.ok) return;
   assert.equal(result.value.reliefStatute, "");
   assert.equal(result.value.reliefBasis, "interests_of_justice");
+  assert.equal(result.value.convictionDate, "");
   assert.equal(result.value.arrestAgency, "Example Police Department");
   assert.match(intakeWarnings(result.value).arrestReportNumber ?? "", /report number/);
+});
+
+test("a missing sealing choice is reported on the request step", () => {
+  const result = validateIntake(
+    payload({
+      serviceType: "Record Sealing",
+      recordType: "Arrest Only",
+      probationCompleted: "no",
+      currentlyOnProbation: "no",
+      multipleCases: "no",
+      reliefStatute: "",
+      reliefBasis: "",
+      offenses: [],
+      convictionDate: "",
+      sealingBasis: "",
+      arrestDate: "2020-03-04",
+      arrestLocation: "Fresno",
+      arrestAgency: "Example Police Department",
+      arrestOffenses: "Example arrest only",
+      prosecutorFiled: "no",
+    }),
+    NOW
+  );
+  assert.equal(result.ok, false);
+  if (result.ok) return;
+  assert.equal(
+    errorsForStep(result.errors, 2).sealingBasis,
+    "Choose how you are asking the court to seal the arrest."
+  );
+  assert.equal(errorsForStep(result.errors, 6).sealingBasis, undefined);
 });
 
 test("rejects an answer that is not yes or no for the veteran question", () => {

@@ -449,8 +449,20 @@ async function createCheckout(intake: ValidIntake): Promise<CheckoutResult> {
       addRandomSuffix: true,
     });
     if (!isPrivateBlobUrl(blob.url)) {
-      await deleteBlobWithRetry(blob.pathname, (target) => del(target));
-      await deleteBlobWithRetry(signaturePath, (target) => del(target));
+      const removedPublic = await deleteBlobWithRetry(blob.pathname, (target) => del(target));
+      const removedPetitioner = await deleteBlobWithRetry(signaturePath, (target) => del(target));
+      if (!removedPublic) {
+        console.error(
+          "[checkout] Public mailer signature is still stored",
+          submissionLabel(blob.pathname)
+        );
+      }
+      if (!removedPetitioner) {
+        console.error(
+          "[checkout] Signature blob remains after a failed save",
+          submissionLabel(signaturePath)
+        );
+      }
       return {
         status: 502,
         body: { error: "We couldn't securely save the mailer's signature. Please try again." },
@@ -458,7 +470,13 @@ async function createCheckout(intake: ValidIntake): Promise<CheckoutResult> {
     }
     serverSignaturePath = blob.pathname;
   } catch (err) {
-    await deleteBlobWithRetry(signaturePath, (target) => del(target));
+    const removedPetitioner = await deleteBlobWithRetry(signaturePath, (target) => del(target));
+    if (!removedPetitioner) {
+      console.error(
+        "[checkout] Signature blob remains after a failed save",
+        submissionLabel(signaturePath)
+      );
+    }
     console.error("[checkout] Private mailer signature upload failed", errorSummary(err));
     return {
       status: 502,
@@ -514,10 +532,16 @@ async function createCheckout(intake: ValidIntake): Promise<CheckoutResult> {
     console.error("[checkout] Notion write failed", errorSummary(err));
     const removed = await deleteBlobWithRetry(signaturePath, (target) => del(target));
     const removedServer = await deleteBlobWithRetry(serverSignaturePath, (target) => del(target));
-    if (!removed || !removedServer) {
+    if (!removed) {
       console.error(
         "[checkout] Signature blob remains after a failed save",
         submissionLabel(signaturePath)
+      );
+    }
+    if (!removedServer) {
+      console.error(
+        "[checkout] Mailer signature blob remains after a failed save",
+        submissionLabel(serverSignaturePath)
       );
     }
     return {

@@ -214,6 +214,7 @@ export const STEP_FIELD_KEYS = [
     "flags",
     "reliefStatute",
     "reliefBasis",
+    "sealingBasis",
     "interestsOfJusticeExplanation",
     "arrestDate",
     "arrestLocation",
@@ -820,6 +821,9 @@ export function validateIntake(
     if (!isSanDiegoBranch(courtBranch)) {
       errors.courtBranch = "Select the San Diego courthouse.";
     }
+  } else if (isSanDiegoBranch(courtBranch)) {
+    errors.courtBranch = "That courthouse is in San Diego. Choose the county of conviction again.";
+    courtBranch = "";
   } else if (courtBranch && !boundedText(courtBranch, 80, false)) {
     errors.courtBranch = "Enter the courthouse name.";
     courtBranch = "";
@@ -862,8 +866,6 @@ export function validateIntake(
     } else if (!isNotFutureDate(convictionDate, now)) {
       errors.convictionDate = "Enter a real conviction date that is not in the future.";
     }
-  } else if (convictionDate && !isNotFutureDate(convictionDate, now)) {
-    errors.convictionDate = "Enter a real conviction date that is not in the future.";
   }
 
   const mailingSource =
@@ -997,39 +999,50 @@ export function validateIntake(
     }
   }
 
-  const earlyTerminationReasons = optionalNote(
-    record.earlyTerminationReasons,
-    2000,
-    errors,
-    "earlyTerminationReasons",
-    "Keep that explanation under 2,000 characters."
-  );
-  if (serviceName === "Early Termination of Probation" && !earlyTerminationReasons && !errors.earlyTerminationReasons) {
-    errors.earlyTerminationReasons = "Describe why you are asking to end probation early.";
-  }
-  const probationStartDate = text(record.probationStartDate);
-  if (probationStartDate && !isNotFutureDate(probationStartDate, now)) {
-    errors.probationStartDate = "Enter a real probation start date that is not in the future.";
-  }
-  const probationLength = optionalLine(
-    record.probationLength,
-    80,
-    errors,
-    "probationLength",
-    "Keep the length of probation short, such as 2 years."
-  );
-  const restitutionRaw = text(record.restitution);
+  const early = serviceName === "Early Termination of Probation";
+  let earlyTerminationReasons = "";
+  let probationStartDate = "";
+  let probationLength = "";
   let restitution: RestitutionStatus | "" = "";
-  if (restitutionRaw && restitutionRaw !== "paid" && restitutionRaw !== "none") {
-    errors.restitution = "Choose whether restitution was paid or was not ordered.";
-  } else {
-    restitution = restitutionRaw as RestitutionStatus | "";
+  let noNewOffenses: YesNo = "";
+  let employment = "";
+  let education = "";
+  if (early) {
+    earlyTerminationReasons = optionalNote(
+      record.earlyTerminationReasons,
+      2000,
+      errors,
+      "earlyTerminationReasons",
+      "Keep that explanation under 2,000 characters."
+    );
+    if (!earlyTerminationReasons && !errors.earlyTerminationReasons) {
+      errors.earlyTerminationReasons = "Describe why you are asking to end probation early.";
+    }
+    const start = text(record.probationStartDate);
+    if (start && !isNotFutureDate(start, now)) {
+      errors.probationStartDate = "Enter a real probation start date that is not in the future.";
+    } else {
+      probationStartDate = start;
+    }
+    probationLength = optionalLine(
+      record.probationLength,
+      80,
+      errors,
+      "probationLength",
+      "Keep the length of probation short, such as 2 years."
+    );
+    const restitutionRaw = text(record.restitution);
+    if (restitutionRaw && restitutionRaw !== "paid" && restitutionRaw !== "none") {
+      errors.restitution = "Choose whether restitution was paid or was not ordered.";
+    } else {
+      restitution = restitutionRaw as RestitutionStatus | "";
+    }
+    const noNewParsed = yesNo(record.noNewOffenses);
+    if (noNewParsed === null) errors.noNewOffenses = "Choose Yes or No.";
+    else noNewOffenses = noNewParsed;
+    employment = optionalNote(record.employment, 500, errors, "employment", "Keep the work note under 500 characters.");
+    education = optionalNote(record.education, 500, errors, "education", "Keep the school note under 500 characters.");
   }
-  const noNewParsed = yesNo(record.noNewOffenses);
-  if (noNewParsed === null) errors.noNewOffenses = "Choose Yes or No.";
-  const noNewOffenses: YesNo = noNewParsed ?? "";
-  const employment = optionalNote(record.employment, 500, errors, "employment", "Keep the work note under 500 characters.");
-  const education = optionalNote(record.education, 500, errors, "education", "Keep the school note under 500 characters.");
 
   const serverName = text(record.serverName);
   if (!serverName || serverName.length < 2 || !boundedText(serverName, 120, false)) {
@@ -1110,10 +1123,12 @@ export function validateIntake(
             errors.additionalCases = `${label}: select a California county.`;
           } else if (rowYear && yearError(rowYear, currentYear)) {
             errors.additionalCases = `${label}: select a year from ${INCIDENT_YEAR_START} through ${currentYear}.`;
-          } else if (rowType && !isRecordType(rowType)) {
+          } else if (!rowType || !isRecordType(rowType)) {
             errors.additionalCases = `${label}: select a type of record.`;
           } else if (rowCounty === "San Diego" && !isSanDiegoBranch(rowBranch)) {
             errors.additionalCases = `${label}: select the San Diego courthouse.`;
+          } else if (rowCounty !== "San Diego" && isSanDiegoBranch(rowBranch)) {
+            errors.additionalCases = `${label}: that courthouse is in San Diego.`;
           } else if (rowBranch && rowCounty !== "San Diego" && !boundedText(rowBranch, 80, false)) {
             errors.additionalCases = `${label}: enter the courthouse name.`;
           } else if (needsFacts && !rowDate) {
@@ -1121,6 +1136,23 @@ export function validateIntake(
           } else if (needsFacts && !isNotFutureDate(rowDate, now)) {
             errors.additionalCases = `${label}: enter a real conviction date that is not in the future.`;
           } else {
+            const rowAsksReduction = rowType === "Felony";
+            let rowReduceMisdemeanor: YesNo = "no";
+            let rowReduceInfraction: YesNo = "no";
+            if (rowAsksReduction) {
+              const rowReduceM = yesNo(row.reduceToMisdemeanor);
+              const rowReduceI = yesNo(row.reduceToInfraction);
+              if (!rowReduceM) {
+                errors.additionalCases = `${label}: choose whether to reduce the felony to a misdemeanor.`;
+                return;
+              }
+              if (!rowReduceI) {
+                errors.additionalCases = `${label}: choose whether to reduce it to an infraction.`;
+                return;
+              }
+              rowReduceMisdemeanor = rowReduceM;
+              rowReduceInfraction = rowReduceI;
+            }
             const local: FieldErrors = {};
             const rowOffenses = readOffenses(
               row.offenses,
@@ -1128,9 +1160,9 @@ export function validateIntake(
               "offenses",
               needsFacts,
               rowDate,
-              reduceToMisdemeanor,
-              reduceToInfraction,
-              rowType || recordType
+              rowReduceMisdemeanor,
+              rowReduceInfraction,
+              rowType
             );
             if (local.offenses) {
               errors.additionalCases = `${label}: ${local.offenses}`;
@@ -1259,9 +1291,10 @@ export function validateIntake(
       countyResidence,
       countyFiling,
       countyConviction,
-      courtBranch,
+      courtBranch:
+        countyConviction === "San Diego" || countyConviction !== countyFiling ? courtBranch : "",
       year,
-      convictionDate: needsFacts ? convictionDate : convictionDate && isNotFutureDate(convictionDate, now) ? convictionDate : "",
+      convictionDate: needsFacts ? convictionDate : "",
       mailingAddress,
       alias,
       driverLicense: errors.driverLicense ? "" : driverLicense,
@@ -1271,9 +1304,7 @@ export function validateIntake(
       offenses,
       reliefStatute,
       reliefBasis,
-      interestsOfJusticeExplanation: needsExplanation || interestsOfJusticeExplanation
-        ? interestsOfJusticeExplanation
-        : "",
+      interestsOfJusticeExplanation: needsExplanation ? interestsOfJusticeExplanation : "",
       arrestDate: serviceName === "Record Sealing" ? arrestDate : "",
       arrestLocation: serviceName === "Record Sealing" ? arrestLocation : "",
       arrestAgency: serviceName === "Record Sealing" ? arrestAgency : "",
@@ -1282,8 +1313,7 @@ export function validateIntake(
       prosecutorFiled: serviceName === "Record Sealing" ? prosecutorFiled : "",
       prosecutorCharges: serviceName === "Record Sealing" && prosecutorFiled === "yes" ? prosecutorCharges : "",
       sealingBasis,
-      earlyTerminationReasons:
-        serviceName === "Early Termination of Probation" ? earlyTerminationReasons : earlyTerminationReasons,
+      earlyTerminationReasons,
       probationStartDate,
       probationLength,
       restitution,

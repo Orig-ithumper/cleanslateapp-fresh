@@ -81,7 +81,7 @@ export function intakeBlocks(intake: ValidIntake, signaturePath: string): Intake
   });
   push({
     type: "bulleted_list_item",
-    text: `What they are asking: ${reliefSummary(intake.reliefStatute, intake.reliefBasis)}`,
+    text: `What they are asking: ${reliefSummary(intake.reliefStatute, intake.reliefBasis, intake.sealingBasis)}`,
   });
   if (intake.interestsOfJusticeExplanation) {
     push({

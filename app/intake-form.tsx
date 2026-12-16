@@ -94,6 +94,8 @@ type DraftCase = {
   recordType: string;
   convictionDate: string;
   courtBranch: string;
+  reduceToMisdemeanor: YesNo;
+  reduceToInfraction: YesNo;
   offenses: OffenseDraft[];
 };
 
@@ -122,6 +124,8 @@ function casesForValidation(cases: DraftCase[]) {
     recordType: item.recordType,
     convictionDate: item.convictionDate,
     courtBranch: item.courtBranch,
+    reduceToMisdemeanor: item.reduceToMisdemeanor,
+    reduceToInfraction: item.reduceToInfraction,
     offenses: item.offenses.map(({ code, section, offenseType, description }) => ({
       code,
       section,
@@ -140,6 +144,8 @@ function emptyCase(): DraftCase {
     recordType: "",
     convictionDate: "",
     courtBranch: "",
+    reduceToMisdemeanor: "",
+    reduceToInfraction: "",
     offenses: [emptyOffense()],
   };
 }
@@ -216,6 +222,8 @@ function readDraft(): DraftSnapshot | null {
               recordType: asText(row.recordType, 40),
               convictionDate: asText(row.convictionDate, 10),
               courtBranch: asText(row.courtBranch, 80),
+              reduceToMisdemeanor: asYesNo(row.reduceToMisdemeanor),
+              reduceToInfraction: asYesNo(row.reduceToInfraction),
               offenses,
             },
           ];
@@ -1431,11 +1439,21 @@ export default function DynamicIntakeForm({
                           <select
                             aria-label={`Additional case ${index + 1} county`}
                             value={item.county}
-                            onChange={(event) =>
+                            onChange={(event) => {
+                              const county = event.target.value;
+                              const sanDiegoBranch = [
+                                "Central",
+                                "Kearny Mesa",
+                                "East",
+                                "North",
+                                "South",
+                              ].includes(item.courtBranch);
                               updateCase(setAdditionalCases, item.id, {
-                                county: event.target.value,
-                              })
-                            }
+                                county,
+                                courtBranch:
+                                  county !== "San Diego" && sanDiegoBranch ? "" : item.courtBranch,
+                              });
+                            }}
                             className={controlClass}
                           >
                             <option value="">Select County</option>
@@ -1513,6 +1531,72 @@ export default function DynamicIntakeForm({
                               <option value="North">North County (Vista)</option>
                               <option value="South">South County (Chula Vista)</option>
                             </select>
+                          ) : item.county ? (
+                            <input
+                              aria-label={`Additional case ${index + 1} courthouse`}
+                              placeholder="Courthouse, if that county has more than one"
+                              value={item.courtBranch}
+                              onChange={(event) =>
+                                updateCase(setAdditionalCases, item.id, {
+                                  courtBranch: event.target.value,
+                                })
+                              }
+                              className={controlClass}
+                            />
+                          ) : null}
+                          {item.recordType === "Felony" ? (
+                            <div className="space-y-2">
+                              <p className="text-xs font-medium text-gray-700">
+                                Ask the court to reduce this felony to a misdemeanor?
+                              </p>
+                              <div className="flex gap-2">
+                                {(["yes", "no"] as const).map((option) => (
+                                  <button
+                                    key={option}
+                                    type="button"
+                                    aria-pressed={item.reduceToMisdemeanor === option}
+                                    onClick={() =>
+                                      updateCase(setAdditionalCases, item.id, {
+                                        reduceToMisdemeanor: option,
+                                      })
+                                    }
+                                    className={
+                                      "min-w-[70px] rounded-lg border-2 px-4 py-2 text-sm font-medium " +
+                                      (item.reduceToMisdemeanor === option
+                                        ? "border-indigo-700 bg-indigo-50 text-indigo-800"
+                                        : "border-gray-200 bg-white text-gray-700")
+                                    }
+                                  >
+                                    {option === "yes" ? "Yes" : "No"}
+                                  </button>
+                                ))}
+                              </div>
+                              <p className="text-xs font-medium text-gray-700">
+                                Ask the court to reduce it to an infraction?
+                              </p>
+                              <div className="flex gap-2">
+                                {(["yes", "no"] as const).map((option) => (
+                                  <button
+                                    key={option}
+                                    type="button"
+                                    aria-pressed={item.reduceToInfraction === option}
+                                    onClick={() =>
+                                      updateCase(setAdditionalCases, item.id, {
+                                        reduceToInfraction: option,
+                                      })
+                                    }
+                                    className={
+                                      "min-w-[70px] rounded-lg border-2 px-4 py-2 text-sm font-medium " +
+                                      (item.reduceToInfraction === option
+                                        ? "border-indigo-700 bg-indigo-50 text-indigo-800"
+                                        : "border-gray-200 bg-white text-gray-700")
+                                    }
+                                  >
+                                    {option === "yes" ? "Yes" : "No"}
+                                  </button>
+                                ))}
+                              </div>
+                            </div>
                           ) : null}
                           <OffenseEditor
                             offenses={item.offenses.length ? item.offenses : [emptyOffense()]}

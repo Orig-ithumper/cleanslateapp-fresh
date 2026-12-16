@@ -72,6 +72,7 @@ test("Notion body is readable and does not contain the SSN", () => {
   assert.match(text, /County of residence: Fresno/);
   assert.match(text, /County of filing: Fresno/);
   assert.match(text, /County of conviction: Fresno/);
+  assert.match(text, /Seal the arrest as a matter of right/);
   assert.match(text, /1 Example Street/);
   assert.match(text, /Driver license: Not provided/);
   assert.match(text, /Jordan Mailer/);
