@@ -113,6 +113,7 @@ test("filing answers include the new fields and the SSN only for the backend", (
   assert.equal("cases" in answers, false);
   assert.equal("hearingDate" in answers, false);
   assert.equal("ssn" in answers, false);
+  assert.equal("ssn_full" in answers, false);
   assert.equal(answers.recordType, "Arrest Only");
   assert.equal(answers.county, "Fresno");
   assert.equal(answers.referralSource, "Friend/Family");
@@ -127,6 +128,7 @@ test("filing answers include the new fields and the SSN only for the backend", (
     signaturePath: "signatures/ada-abc.png",
   });
   assert.equal("ssn4" in omitted, false);
+  assert.equal("ssn_full" in omitted, false);
   assert.equal("eligibilityStatus" in omitted, false);
 });
 
@@ -149,6 +151,75 @@ test("filing answers can carry the staff screening suggestion", () => {
     "The record type needs a person to look at it.",
   ]);
   assert.equal(answers.ssn4, "9876");
+});
+
+test("a San Diego case sends ssn_full to the filing engine and not to Notion", () => {
+  const result = validateIntake(
+    {
+      serviceType: "Expungement",
+      state: "California",
+      fullName: "Ada Lopez",
+      dob: "1990-01-15",
+      email: "ada@example.com",
+      phone: "4155550100",
+      ssnFull: "000-00-1234",
+      recordType: "Misdemeanor",
+      caseNumber: "FAKE-SD-1",
+      countyResidence: "Orange",
+      countyFiling: "Orange",
+      countyConviction: "San Diego",
+      courtBranch: "Central",
+      year: "2018",
+      convictionDate: "2018-06-01",
+      mailingAddress: {
+        street: "1 Example Street",
+        city: "Santa Ana",
+        state: "CA",
+        zip: "92701",
+      },
+      offenses: [
+        { code: "Penal", section: "484(a)", offenseType: "Misdemeanor" },
+      ],
+      reliefStatute: "1203.4",
+      reliefBasis: "fulfilled",
+      serverName: "Jordan Mailer",
+      serverStreet: "2 Example Avenue",
+      serverCity: "Santa Ana",
+      serverState: "CA",
+      serverZip: "92701",
+      serverAddressKind: "home",
+      serviceMethod: "usps",
+      serverSignature: `data:image/png;base64,${"b".repeat(40)}`,
+      caseDescription: "Example case for a form test.",
+      probationCompleted: "yes",
+      outstandingFines: "no",
+      currentlyOnProbation: "no",
+      multipleCases: "no",
+      signature: `data:image/png;base64,${"a".repeat(40)}`,
+      agreedToTerms: true,
+      acknowledged: true,
+      flags: {},
+    },
+    NOW
+  );
+  assert.equal(result.ok, true);
+  if (!result.ok) return;
+  assert.equal(result.value.ssnFull, "000001234");
+  assert.equal(result.value.ssn4, "1234");
+
+  const blocks = JSON.stringify(intakeBlocks(result.value, "signatures/ada-abc.png"));
+  assert.equal(blocks.includes("000001234"), false);
+  assert.equal(blocks.includes("000-00-1234"), false);
+  assert.equal(blocks.includes("1234"), false);
+  assert.equal(blocks.toLowerCase().includes("ssn"), false);
+
+  const answers = filingAnswers(result.value, {
+    notionRecordId: "page-1",
+    signaturePath: "signatures/ada-abc.png",
+  });
+  assert.equal(answers.ssn_full, "000001234");
+  assert.equal(answers.ssn4, "1234");
+  assert.equal(answers.countyConviction, "San Diego");
 });
 
 test("a verified-later veteran refund is recorded without changing the fee", () => {

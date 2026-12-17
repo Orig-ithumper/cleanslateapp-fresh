@@ -97,8 +97,19 @@ export type ValidIntake = {
   email: string;
   phone: string;
   contactMethod: ContactMethod | "";
-  /** Last 4 of SSN. Null when the customer left it blank. Never write this to Notion. */
+  /**
+   * Last 4 of SSN. Null when the customer left it blank.
+   * For a San Diego case this is the last 4 of ssnFull.
+   * Never write this to Notion.
+   */
   ssn4: string | null;
+  /**
+   * Full 9-digit SSN, digits only. Set only for a San Diego County case
+   * (county of filing, county of conviction, or an additional case in San Diego).
+   * Null for every other county, even if the client sent a value.
+   * Never write this to Notion, logs, or Stripe metadata.
+   */
+  ssnFull: string | null;
   recordType: string;
   caseNumber: string;
   /** County of filing. This is the County property and the filing-engine county. */
@@ -174,6 +185,91 @@ const UUID =
 const SIGNATURE_PREFIX = "data:image/png;base64,";
 const SIGN_DATE = /^[A-Za-z]+ \d{1,2}, \d{4}$/;
 
+export const SAN_DIEGO_COUNTY = "San Diego";
+
+const SSN_FULL_ERROR = "Enter the 9-digit Social Security number as XXX-XX-XXXX.";
+const SSN_LAST4_ERROR = "Last 4 of SSN must be 4 digits.";
+const SSN_LAST4_FULL_ERROR =
+  "Enter only the last 4 digits. Do not enter a full Social Security number.";
+
+export function ssnDigits(value: string): string {
+  return value.replace(/\D/g, "");
+}
+
+/** Shows digits as XXX-XX-XXXX while the person is typing. Extra digits are dropped. */
+export function formatSsnInput(raw: string): string {
+  const digits = ssnDigits(raw).slice(0, 9);
+  if (digits.length <= 3) return digits;
+  if (digits.length <= 5) return `${digits.slice(0, 3)}-${digits.slice(3)}`;
+  return `${digits.slice(0, 3)}-${digits.slice(3, 5)}-${digits.slice(5)}`;
+}
+
+/**
+ * San Diego Superior Court form CRM-205 is used when the court county is San
+ * Diego. The filing engine treats county of conviction as that court, and
+ * falls back to the county of filing. An additional case in San Diego is a
+ * San Diego conviction as well. County of residence does not select the form.
+ */
+export function sanDiegoRequiresFullSsn(parts: {
+  countyFiling: string;
+  countyConviction: string;
+  additionalCases?: readonly { county?: string; countyOfConviction?: string }[];
+}): boolean {
+  if (parts.countyFiling === SAN_DIEGO_COUNTY || parts.countyConviction === SAN_DIEGO_COUNTY) {
+    return true;
+  }
+  return (parts.additionalCases ?? []).some(
+    (item) =>
+      item.countyOfConviction === SAN_DIEGO_COUNTY || item.county === SAN_DIEGO_COUNTY
+  );
+}
+
+/**
+ * Reads the Social Security answer. A San Diego case requires 9 digits and
+ * derives the last 4 from them. Every other county keeps the last 4 only and
+ * drops a full number so it is never stored or forwarded.
+ * Error text does not include the digits the person typed.
+ */
+function readSocialSecurity(
+  record: Record<string, unknown>,
+  needsFullSsn: boolean
+): {
+  ssn4: string | null;
+  ssnFull: string | null;
+  errorField: "ssn4" | "ssnFull" | null;
+  error: string | null;
+} {
+  const fullRaw = text(record.ssnFull);
+  const lastRaw = text(record.ssn4);
+  const fullDigits = ssnDigits(fullRaw);
+  const lastDigits = ssnDigits(lastRaw);
+
+  if (needsFullSsn) {
+    const source = fullDigits || (lastDigits.length > 4 ? lastDigits : "");
+    const raw = fullRaw || (lastDigits.length > 4 ? lastRaw : "");
+    if (!source || source.length !== 9 || (raw && ssnDigits(raw).length !== 9)) {
+      return { ssn4: null, ssnFull: null, errorField: "ssnFull", error: SSN_FULL_ERROR };
+    }
+    return {
+      ssn4: source.slice(-4),
+      ssnFull: source,
+      errorField: null,
+      error: null,
+    };
+  }
+
+  if (!lastRaw) {
+    return { ssn4: null, ssnFull: null, errorField: null, error: null };
+  }
+  if (lastDigits.length > 4) {
+    return { ssn4: null, ssnFull: null, errorField: "ssn4", error: SSN_LAST4_FULL_ERROR };
+  }
+  if (lastDigits.length !== 4 || lastDigits !== lastRaw) {
+    return { ssn4: null, ssnFull: null, errorField: "ssn4", error: SSN_LAST4_ERROR };
+  }
+  return { ssn4: lastDigits, ssnFull: null, errorField: null, error: null };
+}
+
 export const STEP_FIELD_KEYS = [
   [
     "serviceType",
@@ -195,6 +291,7 @@ export const STEP_FIELD_KEYS = [
     "countyResidence",
     "countyFiling",
     "countyConviction",
+    "ssnFull",
     "courtBranch",
     "year",
     "convictionDate",
@@ -211,6 +308,7 @@ export const STEP_FIELD_KEYS = [
     "currentlyOnProbation",
     "multipleCases",
     "additionalCases",
+    "ssnFull",
     "flags",
     "reliefStatute",
     "reliefBasis",
@@ -404,6 +502,7 @@ export function incompleteIntakeDraft(input: unknown): Record<string, unknown> |
     contactMethod: record.contactMethod ?? "",
     dob: record.dob ?? "",
     ssn4: "",
+    ssnFull: "",
     recordType: record.recordType ?? "",
     caseNumber: record.caseNumber ?? "",
     countyResidence: record.countyResidence ?? "",
@@ -772,19 +871,6 @@ export function validateIntake(
     errors.contactMethod = "Select a preferred contact method.";
   }
 
-  const ssnRaw = text(record.ssn4);
-  const ssnDigits = ssnRaw.replace(/\D/g, "");
-  let ssn4: string | null = null;
-  if (ssnRaw) {
-    if (ssnDigits.length > 4) {
-      errors.ssn4 = "Enter only the last 4 digits. Do not enter a full Social Security number.";
-    } else if (ssnDigits.length !== 4 || ssnDigits !== ssnRaw) {
-      errors.ssn4 = "Last 4 of SSN must be 4 digits.";
-    } else {
-      ssn4 = ssnDigits;
-    }
-  }
-
   const recordType = text(record.recordType);
   if (!recordType) {
     errors.recordType = "Select a type of record.";
@@ -847,6 +933,31 @@ export function validateIntake(
   if (!outstandingFines) errors.outstandingFines = "Choose Yes or No.";
   if (!currentlyOnProbation) errors.currentlyOnProbation = "Choose Yes or No.";
   if (!multipleCases) errors.multipleCases = "Choose Yes or No.";
+
+  const listedCases =
+    multipleCases === "yes" && Array.isArray(record.additionalCases)
+      ? record.additionalCases.flatMap((item) => {
+          const row = asRecord(item);
+          if (!row) return [];
+          return [
+            {
+              county: text(row.county),
+              countyOfConviction: text(row.countyOfConviction),
+            },
+          ];
+        })
+      : [];
+  const needsFullSsn = sanDiegoRequiresFullSsn({
+    countyFiling,
+    countyConviction,
+    additionalCases: listedCases,
+  });
+  const parsedSsn = readSocialSecurity(record, needsFullSsn);
+  if (parsedSsn.errorField && parsedSsn.error) {
+    errors[parsedSsn.errorField] = parsedSsn.error;
+  }
+  const ssn4 = parsedSsn.ssn4;
+  const ssnFull = parsedSsn.ssnFull;
 
   const serviceName = service?.value ?? "";
   const needsFacts = needsConvictionFacts(serviceName);
@@ -1285,6 +1396,7 @@ export function validateIntake(
       phone: `(${(digits ?? "").slice(0, 3)}) ${(digits ?? "").slice(3, 6)}-${(digits ?? "").slice(6)}`,
       contactMethod: contactMethod as ContactMethod | "",
       ssn4,
+      ssnFull,
       recordType,
       caseNumber,
       county: countyFiling,

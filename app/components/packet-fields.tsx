@@ -348,7 +348,6 @@ export function MailingFields({ packet, errors, onChange, inputBorder }: PacketP
       <legend className="text-sm font-semibold text-gray-800">Mailing address *</legend>
       <Help>
         This is printed in the “party without attorney” box. Use the address where you get mail.
-        We never ask for your full Social Security number.
       </Help>
       <div>
         <Label htmlFor="mailing-street">Street</Label>

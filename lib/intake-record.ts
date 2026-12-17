@@ -255,8 +255,10 @@ export function intakeBlocks(intake: ValidIntake, signaturePath: string): Intake
 }
 
 /**
- * Answers stored by the Railway intake API. Includes the last 4 of SSN only
- * when the customer entered it. Do not log the return value.
+ * Answers stored by the Railway intake API. Includes the last 4 of an SSN
+ * when the customer entered it. A San Diego case also includes `ssn_full`
+ * (9 digits, no separators) so CRM-205 can be filled. Do not log the return
+ * value, and do not copy `ssn_full` into Notion.
  */
 function assignIfPresent(target: Record<string, unknown>, key: string, value: string) {
   if (value.trim()) target[key] = value.trim();
@@ -391,6 +393,8 @@ export function filingAnswers(
   assignIfPresent(answers, "serviceState", intake.serviceState);
   if (intake.serviceAgencies.length > 0) answers.serviceAgencies = intake.serviceAgencies;
   if (intake.ssn4) answers.ssn4 = intake.ssn4;
+  // Digits only. Sent only when validation kept a San Diego full number.
+  if (intake.ssnFull) answers.ssn_full = intake.ssnFull;
   // The Railway intake schema stores answers as an open dictionary.
   // These keys are a staff suggestion. They are omitted when screening did
   // not run, and they are not shown to the client.

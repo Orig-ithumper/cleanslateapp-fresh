@@ -87,12 +87,23 @@ function serviceToken(): string | null {
 
 function cacheKey(intake: ValidIntake): string | null {
   if (!intake.submissionId) return null;
-  const { signature, serverSignature, ssn4, returnToken: _returnToken, ...rest } = intake;
+  const {
+    signature,
+    serverSignature,
+    ssn4,
+    ssnFull,
+    returnToken: _returnToken,
+    ...rest
+  } = intake;
   const signatureMark = createHash("sha256").update(signature).digest("hex").slice(0, 16);
   const serverMark = serverSignature
     ? createHash("sha256").update(serverSignature).digest("hex").slice(0, 16)
     : "";
-  const ssnMark = ssn4 ? createHash("sha256").update(ssn4).digest("hex").slice(0, 16) : "";
+  // Hash only. The raw last 4 and the full number must not appear in this string.
+  const ssnMark = createHash("sha256")
+    .update(`${ssn4 ?? ""}\n${ssnFull ?? ""}`)
+    .digest("hex")
+    .slice(0, 16);
   return `${intake.submissionId}|${signatureMark}|${serverMark}|${ssnMark}|${JSON.stringify(rest)}`;
 }
 
@@ -113,7 +124,8 @@ async function fetchWithTimeout(
 /**
  * Best-effort sync. County routing often returns 422 until real court data
  * is entered on the backend, and that must not block a paid intake.
- * The answers object can contain the last 4 of an SSN. Log only the error
+ * The answers object can contain a Social Security number: the last 4, and
+ * for a San Diego case the full 9 digits in `ssn_full`. Log only the error
  * name, code, or status so that value is never written to logs.
  */
 async function syncToFilingEngine(params: {
@@ -593,6 +605,7 @@ async function openStripeSession(
         notionRecordId: recordId,
         serviceType: intake.serviceType,
         ...(intake.submissionId ? { submissionId: intake.submissionId } : {}),
+        // Social Security numbers stay out of Stripe. Do not add ssn4 or ssnFull here.
       },
       success_url: `${origin}/confirmation?id=${encodeURIComponent(recordId)}${tokenQuery}`,
       cancel_url: intake.returnToken

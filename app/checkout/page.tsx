@@ -100,7 +100,7 @@ function CheckoutPageInner() {
         const draft = incompleteIntakeDraft(saved);
         if (draft) {
           const secrets = recallCheckoutSecrets(token);
-          if (secrets && (secrets.ssn4 || secrets.signature || secrets.serverSignature)) {
+          if (secrets && (secrets.ssn4 || secrets.ssnFull || secrets.signature || secrets.serverSignature)) {
             rememberCheckoutSecrets(FORM_RESUME_KEY, secrets);
           }
           sessionStorage.setItem(INTAKE_DRAFT_KEY, packBrowserDraft(draft));
@@ -270,8 +270,8 @@ function CheckoutPageInner() {
             />
             <ReviewRow label="Preferred Contact Method" value={shown(data.contactMethod)} />
             <ReviewRow
-              label="Last 4 of SSN"
-              value={data.ssn4 ? "Provided (not shown)" : "Not provided"}
+              label={data.ssnFull ? "Social Security number" : "Last 4 of SSN"}
+              value={data.ssnFull || data.ssn4 ? "Provided (not shown)" : "Not provided"}
             />
           </dl>
         </section>

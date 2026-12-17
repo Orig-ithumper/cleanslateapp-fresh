@@ -2,6 +2,7 @@ import assert from "node:assert/strict";
 import test from "node:test";
 import {
   errorsForStep,
+  formatSsnInput,
   incompleteIntakeDraft,
   intakeWarnings,
   isPreviousFormIntake,
@@ -98,6 +99,7 @@ test("accepts a complete California intake and ignores client prices", () => {
   assert.equal(result.value.countyResidence, "Alameda");
   assert.equal(result.value.phone, "(415) 555-0100");
   assert.equal(result.value.ssn4, null);
+  assert.equal(result.value.ssnFull, null);
   assert.equal(result.value.additionalCases.length, 1);
   assert.equal(result.value.flags.warrants, false);
   assert.equal(result.value.flags.pending, false);
@@ -142,6 +144,7 @@ test("allows a blank case number, contact method, SSN, and description", () => {
   assert.equal(result.value.caseNumber, "");
   assert.equal(result.value.contactMethod, "");
   assert.equal(result.value.ssn4, null);
+  assert.equal(result.value.ssnFull, null);
   assert.equal(result.value.caseDescription, "");
   assert.equal(result.value.additionalCases.length, 0);
 });
@@ -228,11 +231,143 @@ test("an unfinished newer intake can be opened again on the form", () => {
 test("keeps a 4-digit SSN and rejects anything else", () => {
   const accepted = validateIntake(payload({ ssn4: "1234" }), NOW);
   assert.equal(accepted.ok, true);
-  if (accepted.ok) assert.equal(accepted.value.ssn4, "1234");
+  if (accepted.ok) {
+    assert.equal(accepted.value.ssn4, "1234");
+    assert.equal(accepted.value.ssnFull, null);
+  }
 
   const rejected = validateIntake(payload({ ssn4: "12" }), NOW);
   assert.equal(rejected.ok, false);
   if (!rejected.ok) assert.equal(rejected.errors.ssn4, "Last 4 of SSN must be 4 digits.");
+});
+
+test("formats a Social Security number as XXX-XX-XXXX and keeps only 9 digits", () => {
+  assert.equal(formatSsnInput("000001234"), "000-00-1234");
+  assert.equal(formatSsnInput("000-00-1234"), "000-00-1234");
+  assert.equal(formatSsnInput("00000"), "000-00");
+  assert.equal(formatSsnInput("00000123499"), "000-00-1234");
+});
+
+test("San Diego requires 9 digits and derives the last 4", () => {
+  const conviction = validateIntake(
+    payload({
+      countyConviction: "San Diego",
+      courtBranch: "Central",
+      ssnFull: "000-00-1234",
+      ssn4: "9999",
+    }),
+    NOW
+  );
+  assert.equal(conviction.ok, true);
+  if (!conviction.ok) return;
+  assert.equal(conviction.value.ssnFull, "000001234");
+  assert.equal(conviction.value.ssn4, "1234");
+
+  const filing = validateIntake(
+    payload({ countyFiling: "San Diego", ssnFull: "000001234" }),
+    NOW
+  );
+  assert.equal(filing.ok, true);
+  if (!filing.ok) return;
+  assert.equal(filing.value.county, "San Diego");
+  assert.equal(filing.value.ssnFull, "000001234");
+  assert.equal(filing.value.ssn4, "1234");
+
+  const extraCase = validateIntake(
+    payload({
+      ssnFull: "000 00 1234",
+      additionalCases: [
+        {
+          caseNumber: "FAKE-SD",
+          county: "San Diego",
+          year: "2016",
+          recordType: "Misdemeanor",
+          convictionDate: "2016-04-02",
+          courtBranch: "Central",
+          offenses: [{ code: "Penal", section: "484(a)", offenseType: "Misdemeanor" }],
+        },
+      ],
+    }),
+    NOW
+  );
+  assert.equal(extraCase.ok, true);
+  if (!extraCase.ok) return;
+  assert.equal(extraCase.value.ssnFull, "000001234");
+  assert.equal(extraCase.value.ssn4, "1234");
+
+  const missing = validateIntake(
+    payload({ countyConviction: "San Diego", courtBranch: "Central", ssn4: "1234" }),
+    NOW
+  );
+  assert.equal(missing.ok, false);
+  if (missing.ok) return;
+  assert.equal(
+    missing.errors.ssnFull,
+    "Enter the 9-digit Social Security number as XXX-XX-XXXX."
+  );
+  assert.equal(missing.errors.ssnFull?.includes("1234"), false);
+  assert.equal(errorsForStep(missing.errors, 1).ssnFull, missing.errors.ssnFull);
+  assert.equal(errorsForStep(missing.errors, 0).ssnFull, undefined);
+
+  const extraMissing = validateIntake(
+    payload({
+      additionalCases: [
+        {
+          caseNumber: "FAKE-SD",
+          county: "San Diego",
+          year: "2016",
+          recordType: "Misdemeanor",
+          convictionDate: "2016-04-02",
+          courtBranch: "Central",
+          offenses: [{ code: "Penal", section: "484(a)", offenseType: "Misdemeanor" }],
+        },
+      ],
+    }),
+    NOW
+  );
+  assert.equal(extraMissing.ok, false);
+  if (extraMissing.ok) return;
+  assert.equal(errorsForStep(extraMissing.errors, 2).ssnFull, extraMissing.errors.ssnFull);
+  assert.equal(errorsForStep(extraMissing.errors, 0).ssnFull, undefined);
+});
+
+test("a county other than San Diego never keeps a full Social Security number", () => {
+  const residenceOnly = validateIntake(
+    payload({ countyResidence: "San Diego", ssnFull: "000-00-1234", ssn4: "1234" }),
+    NOW
+  );
+  assert.equal(residenceOnly.ok, true);
+  if (!residenceOnly.ok) return;
+  assert.equal(residenceOnly.value.ssnFull, null);
+  assert.equal(residenceOnly.value.ssn4, "1234");
+
+  const ignored = validateIntake(payload({ ssnFull: "000-00-1234" }), NOW);
+  assert.equal(ignored.ok, true);
+  if (!ignored.ok) return;
+  assert.equal(ignored.value.ssnFull, null);
+  assert.equal(ignored.value.ssn4, null);
+
+  const notThisCase = validateIntake(
+    payload({
+      multipleCases: "no",
+      ssnFull: "000-00-1234",
+      additionalCases: [
+        {
+          caseNumber: "FAKE-SD",
+          county: "San Diego",
+          year: "2016",
+          recordType: "Misdemeanor",
+          convictionDate: "2016-04-02",
+          courtBranch: "Central",
+        },
+      ],
+    }),
+    NOW
+  );
+  assert.equal(notThisCase.ok, true);
+  if (!notThisCase.ok) return;
+  assert.equal(notThisCase.value.ssnFull, null);
+  assert.equal(notThisCase.value.additionalCases.length, 0);
 });
 
 test("requires the counties the Squarespace form requires", () => {

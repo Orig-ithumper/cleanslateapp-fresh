@@ -11,7 +11,7 @@ export default function PrivacyPage() {
     <main className="py-10 px-4">
       <article className="max-w-3xl mx-auto bg-white shadow-md rounded-lg p-8 space-y-3 text-gray-700 leading-relaxed [&_a]:underline [&_ul]:list-disc [&_ul]:pl-6 [&_ul]:space-y-1 [&_h2]:text-gray-900">
         <h1 className="text-3xl font-extrabold text-indigo-700">Privacy Policy</h1>
-        <p className="text-sm text-gray-500">Last updated: December 14, 2026</p>
+        <p className="text-sm text-gray-500">Last updated: December 17, 2026</p>
 
         <p>
           My-Clean-Slate LLC (“we”, “us”) respects your privacy. This policy explains what we
@@ -23,13 +23,18 @@ export default function PrivacyPage() {
           <li>
             <strong>Intake details you enter:</strong> name, date of birth, email, phone,
             preferred contact method, mailing address, the optional last 4 digits of
-            your Social Security number (never the full number), case counties, case
+            your Social Security number, case counties, case
             number, conviction or arrest details, the code sections you enter, who will
             mail the court papers and the signature of that person, eligibility answers, how
             you heard about us, and your electronic signature.
-            The last 4 digits of your Social Security number are not saved in our Notion
-            workspace. They are sent only to our private case system when that system is
-            connected.
+            When the county of filing or a county of conviction is San Diego, we also
+            collect the full 9-digit Social Security number because San Diego Superior
+            Court form SDSC CRM-205 requires it. Other counties are asked for the last
+            4 digits only.
+            Social Security numbers are not saved in our Notion workspace and are not
+            placed in payment records. The last 4 digits, and the full number when a
+            San Diego case requires it, are sent only to our private case system when
+            that system is connected, so the court form can be filled in.
           </li>
           <li>
             <strong>Documents you upload:</strong> optional court papers, a government-issued
