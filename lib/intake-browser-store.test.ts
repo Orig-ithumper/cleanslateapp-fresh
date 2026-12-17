@@ -16,6 +16,27 @@ import { INTAKE_DRAFT_KEY } from "./intake-validation.ts";
 const NOW = Date.parse("2026-12-15T12:00:00.000Z");
 const SIGNATURE = "data:image/png;base64,SIGNATUREDATA";
 
+test("a stored draft never keeps a full Social Security number", () => {
+  const packed = packBrowserDraft(
+    {
+      fullName: "Ada Lopez",
+      ssn4: "1234",
+      ssnFull: "000001234",
+      ssn_full: "000-00-1234",
+    },
+    NOW
+  );
+  assert.equal(packed.includes("000001234"), false);
+  assert.equal(packed.includes("000-00-1234"), false);
+  assert.equal(packed.includes("1234"), false);
+  assert.equal(packed.includes("ssnFull"), false);
+  assert.equal(packed.includes("ssn_full"), false);
+  assert.equal(packed.includes("ssn4"), false);
+  const read = readBrowserDraft(packed, NOW + 1000);
+  assert.equal("ssnFull" in (read?.data ?? {}), false);
+  assert.equal("ssn_full" in (read?.data ?? {}), false);
+});
+
 test("a stored draft never keeps the SSN last 4 or the signature image", () => {
   const packed = packBrowserDraft(
     {
@@ -76,14 +97,16 @@ test("checkout uses in-memory secrets and ignores secrets saved in the draft", (
   forgetCheckoutSecrets();
   rememberCheckoutSecrets("token-1", {
     ssn4: "9087",
+    ssnFull: "",
     signature: SIGNATURE,
     serverSignature: "data:image/png;base64,SERVERDATA",
   });
   const merged = mergeCheckoutSecrets(
-    { fullName: "Ada Lopez", ssn4: "0000", signature: "data:image/png;base64,OTHER" },
+    { fullName: "Ada Lopez", ssn4: "0000", ssnFull: "999999999", signature: "data:image/png;base64,OTHER" },
     recallCheckoutSecrets("token-1")
   );
   assert.equal(merged.ssn4, "9087");
+  assert.equal(merged.ssnFull, "");
   assert.equal(merged.signature, SIGNATURE);
   assert.equal(merged.serverSignature, "data:image/png;base64,SERVERDATA");
   assert.equal(mergeCheckoutSecrets({ fullName: "Ada Lopez" }, null).signature, "");
@@ -95,6 +118,7 @@ test("the confirmation page clears both drafts even without a token", () => {
   forgetCheckoutSecrets();
   rememberCheckoutSecrets("token-1", {
     ssn4: "9087",
+    ssnFull: "000001234",
     signature: SIGNATURE,
     serverSignature: "data:image/png;base64,SERVERDATA",
   });

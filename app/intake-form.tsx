@@ -37,7 +37,12 @@ import {
   type OffenseDraft,
   type PacketFormState,
 } from "./components/packet-fields";
-import { caseNumberWarning, serviceDateWarning } from "../lib/intake-validation";
+import {
+  caseNumberWarning,
+  formatSsnInput,
+  sanDiegoRequiresFullSsn,
+  serviceDateWarning,
+} from "../lib/intake-validation";
 import {
   CA_COUNTIES,
   DESCRIPTION_MAX,
@@ -444,6 +449,7 @@ export default function DynamicIntakeForm({
   const [contactMethod, setContactMethod] = useState("");
   const [dob, setDob] = useState("");
   const [ssn4, setSsn4] = useState("");
+  const [ssnFull, setSsnFull] = useState("");
   const [recordType, setRecordType] = useState("");
   const [caseNumber, setCaseNumber] = useState("");
   const [countyResidence, setCountyResidence] = useState("");
@@ -485,6 +491,29 @@ export default function DynamicIntakeForm({
   const showRecord = selectedState === CALIFORNIA.name;
   const percent = Math.round((step / LAST_INTAKE_STEP) * 100);
   const years = incidentYears();
+  const needsFullSsn = sanDiegoRequiresFullSsn({
+    countyFiling,
+    countyConviction,
+    additionalCases: multipleCases === "yes" ? additionalCases : [],
+  });
+
+  function rememberFullSsn(formatted: string) {
+    setSsnFull(formatted);
+    const digits = formatted.replace(/\D/g, "");
+    if (digits.length === 9) setSsn4(digits.slice(-4));
+  }
+
+  function keepLast4AndDropFullNumber(filing: string, conviction: string, cases: DraftCase[]) {
+    const stillNeeded = sanDiegoRequiresFullSsn({
+      countyFiling: filing,
+      countyConviction: conviction,
+      additionalCases: cases,
+    });
+    if (stillNeeded) return;
+    const digits = ssnFull.replace(/\D/g, "");
+    if (digits.length >= 4) setSsn4(digits.slice(-4));
+    if (ssnFull) setSsnFull("");
+  }
 
   useEffect(() => {
     setSignDate(
@@ -497,6 +526,7 @@ export default function DynamicIntakeForm({
     const stored = readDraft();
     const held = recallCheckoutSecrets(FORM_RESUME_KEY);
     const resumedSsn = held?.ssn4 ?? "";
+    const resumedSsnFull = formatSsnInput(held?.ssnFull ?? "");
     const resumedSignature = held?.signature || null;
     const resumedServerSignature = held?.serverSignature || null;
     const highlightGaps = new URLSearchParams(window.location.search).get("fix") === "1";
@@ -510,6 +540,7 @@ export default function DynamicIntakeForm({
       setContactMethod(stored.contactMethod);
       setDob(stored.dob);
       setSsn4(resumedSsn);
+      setSsnFull(resumedSsnFull);
       setRecordType(stored.recordType);
       setCaseNumber(stored.caseNumber);
       setCountyResidence(stored.countyResidence);
@@ -534,7 +565,9 @@ export default function DynamicIntakeForm({
       setServerSignature(resumedServerSignature);
       setFlags(stored.flags);
       if (stored.submissionId) submissionId.current = stored.submissionId;
-      if (!(held && (held.ssn4 || held.signature || held.serverSignature))) setReenterSensitive(true);
+      if (!(held && (held.ssn4 || held.ssnFull || held.signature || held.serverSignature))) {
+        setReenterSensitive(true);
+      }
       if (highlightGaps) {
         const checked = validateIntake({
           serviceType: stored.serviceType,
@@ -545,6 +578,7 @@ export default function DynamicIntakeForm({
           phone: stored.phone,
           contactMethod: stored.contactMethod,
           ssn4: resumedSsn,
+          ssnFull: resumedSsnFull,
           recordType: stored.recordType,
           caseNumber: stored.caseNumber,
           countyResidence: stored.countyResidence,
@@ -710,6 +744,8 @@ export default function DynamicIntakeForm({
       setMultipleCases(value);
       if (value === "yes") {
         setAdditionalCases((current) => (current.length ? current : [emptyCase()]));
+      } else {
+        keepLast4AndDropFullNumber(countyFiling, countyConviction, []);
       }
     }
     setErrors((current) => {
@@ -729,6 +765,7 @@ export default function DynamicIntakeForm({
       phone,
       contactMethod,
       ssn4,
+      ssnFull: needsFullSsn ? ssnFull : "",
       recordType,
       caseNumber,
       countyResidence,
@@ -807,6 +844,7 @@ export default function DynamicIntakeForm({
     }
     rememberCheckoutSecrets(token, {
       ssn4: result.value.ssn4 ?? "",
+      ssnFull: result.value.ssnFull ?? "",
       signature: result.value.signature,
       serverSignature: result.value.serverSignature,
     });
@@ -969,8 +1007,8 @@ export default function DynamicIntakeForm({
             role="status"
             className="mb-6 rounded-md border border-amber-200 bg-amber-50 px-4 py-3 text-sm text-amber-950"
           >
-            For your security, the last 4 of your SSN and both signatures are not saved in this
-            browser. Enter them again before you submit.
+            For your security, your Social Security number and both signatures are not saved in
+            this browser. Enter them again before you submit.
           </p>
         ) : null}
 
@@ -1221,30 +1259,37 @@ export default function DynamicIntakeForm({
                   <FieldError id="dob-error" message={errors.dob} />
                 </div>
 
-                <div id="ssn4">
-                  <label htmlFor="ssn4-input" className="mb-1.5 block text-sm font-medium text-gray-800">
-                    Last 4 of SSN <span className="text-xs font-normal text-gray-500">(optional)</span>
-                    <span id="ssn4-help" className="mt-0.5 block text-xs font-normal text-gray-600">
-                      Last 4 digits only. Do not enter a full Social Security number. Not saved in
-                      this browser. Enter it again if you reload the page.
-                    </span>
-                  </label>
-                  <input
-                    id="ssn4-input"
-                    type="password"
-                    inputMode="numeric"
-                    autoComplete="off"
-                    maxLength={4}
-                    value={ssn4}
-                    onChange={(event) =>
-                      setSsn4(event.target.value.replace(/\D/g, "").slice(0, 4))
-                    }
-                    aria-describedby="ssn4-help"
-                    aria-invalid={Boolean(errors.ssn4)}
-                    className={inputBorder("ssn4")}
-                  />
-                  <FieldError id="ssn4-error" message={errors.ssn4} />
-                </div>
+                {needsFullSsn ? (
+                  <p className="rounded-md border border-indigo-100 bg-indigo-50 px-3 py-2 text-sm text-indigo-950">
+                    This is a San Diego County case. The case step asks for your full Social
+                    Security number, which San Diego Superior Court requires on local form CRM-205.
+                  </p>
+                ) : (
+                  <div id="ssn4">
+                    <label htmlFor="ssn4-input" className="mb-1.5 block text-sm font-medium text-gray-800">
+                      Last 4 of SSN <span className="text-xs font-normal text-gray-500">(optional)</span>
+                      <span id="ssn4-help" className="mt-0.5 block text-xs font-normal text-gray-600">
+                        Last 4 digits only. Do not enter a full Social Security number. Not saved in
+                        this browser. Enter it again if you reload the page.
+                      </span>
+                    </label>
+                    <input
+                      id="ssn4-input"
+                      type="password"
+                      inputMode="numeric"
+                      autoComplete="off"
+                      maxLength={4}
+                      value={ssn4}
+                      onChange={(event) =>
+                        setSsn4(event.target.value.replace(/\D/g, "").slice(0, 4))
+                      }
+                      aria-describedby="ssn4-help"
+                      aria-invalid={Boolean(errors.ssn4)}
+                      className={inputBorder("ssn4")}
+                    />
+                    <FieldError id="ssn4-error" message={errors.ssn4} />
+                  </div>
+                )}
                 <MailingFields
                   packet={packet}
                   errors={errors}
@@ -1309,7 +1354,14 @@ export default function DynamicIntakeForm({
                   label="County of Filing *"
                   value={countyFiling}
                   error={errors.countyFiling}
-                  onChange={setCountyFiling}
+                  onChange={(value) => {
+                    setCountyFiling(value);
+                    keepLast4AndDropFullNumber(
+                      value,
+                      countyConviction,
+                      multipleCases === "yes" ? additionalCases : []
+                    );
+                  }}
                 />
                 <CountySelect
                   id="countyConviction"
@@ -1325,12 +1377,25 @@ export default function DynamicIntakeForm({
                     ) {
                       setPacket((current) => ({ ...current, courtBranch: "" }));
                     }
+                    keepLast4AndDropFullNumber(
+                      countyFiling,
+                      value,
+                      multipleCases === "yes" ? additionalCases : []
+                    );
                   }}
                 />
                 <p className="-mt-3 text-xs text-gray-600">
                   This is the court named on the petition. For an arrest with no conviction, choose
                   the county of the arrest.
                 </p>
+                {needsFullSsn ? (
+                  <SsnFullField
+                    value={ssnFull}
+                    error={errors.ssnFull}
+                    onChange={rememberFullSsn}
+                    inputBorder={inputBorder}
+                  />
+                ) : null}
                 <div id="year">
                   <label htmlFor="year-input" className="mb-1.5 block text-sm font-medium text-gray-800">
                     Approximate Year of Incident *
@@ -1448,11 +1513,13 @@ export default function DynamicIntakeForm({
                                 "North",
                                 "South",
                               ].includes(item.courtBranch);
-                              updateCase(setAdditionalCases, item.id, {
-                                county,
-                                courtBranch:
-                                  county !== "San Diego" && sanDiegoBranch ? "" : item.courtBranch,
-                              });
+                              const courtBranch =
+                                county !== "San Diego" && sanDiegoBranch ? "" : item.courtBranch;
+                              const nextCases = additionalCases.map((row) =>
+                                row.id === item.id ? { ...row, county, courtBranch } : row
+                              );
+                              setAdditionalCases(nextCases);
+                              keepLast4AndDropFullNumber(countyFiling, countyConviction, nextCases);
                             }}
                             className={controlClass}
                           >
@@ -1623,6 +1690,14 @@ export default function DynamicIntakeForm({
                     <FieldError id="additionalCases-error" message={errors.additionalCases} />
                   </div>
                 )}
+                {needsFullSsn && countyFiling !== "San Diego" && countyConviction !== "San Diego" ? (
+                  <SsnFullField
+                    value={ssnFull}
+                    error={errors.ssnFull}
+                    onChange={rememberFullSsn}
+                    inputBorder={inputBorder}
+                  />
+                ) : null}
                 <fieldset id="flags">
                   <legend className="mb-3 text-sm font-semibold text-gray-800">
                     Eligibility flags
@@ -1883,6 +1958,48 @@ function updateCase(
 ) {
   setCases((current) =>
     current.map((row) => (row.id === id ? { ...row, ...patch } : row))
+  );
+}
+
+function SsnFullField({
+  value,
+  error,
+  onChange,
+  inputBorder,
+}: {
+  value: string;
+  error?: string;
+  onChange: (formatted: string) => void;
+  inputBorder: (key: string) => string;
+}) {
+  return (
+    <div id="ssnFull" className="min-w-0">
+      <label htmlFor="ssn-full-input" className="mb-1.5 block text-sm font-medium text-gray-800">
+        Social Security number *
+        <span id="ssn-full-help" className="mt-0.5 block text-xs font-normal text-gray-600">
+          San Diego Superior Court requires a full Social Security number on local form CRM-205.
+          Enter all 9 digits. We use this only to fill that form. It is not saved in this browser,
+          and it is not written to our Notion workspace. Enter it again if you reload the page.
+        </span>
+      </label>
+      <input
+        id="ssn-full-input"
+        type="text"
+        inputMode="numeric"
+        autoComplete="off"
+        autoCorrect="off"
+        spellCheck={false}
+        maxLength={11}
+        placeholder="XXX-XX-XXXX"
+        value={value}
+        onChange={(event) => onChange(formatSsnInput(event.target.value))}
+        aria-describedby="ssn-full-help"
+        aria-invalid={Boolean(error)}
+        aria-required="true"
+        className={`${inputBorder("ssnFull")} tracking-widest`}
+      />
+      <FieldError id="ssnFull-error" message={error} />
+    </div>
   );
 }
 

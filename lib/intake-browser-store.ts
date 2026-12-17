@@ -15,6 +15,8 @@ export const FORM_RESUME_KEY = "form-resume";
 
 export type CheckoutSecrets = {
   ssn4: string;
+  /** Nine digits, or empty. Held in memory only, same as the last 4. */
+  ssnFull: string;
   signature: string;
   serverSignature: string;
 };
@@ -24,6 +26,7 @@ const checkoutSecrets = new Map<string, CheckoutSecrets>();
 export function rememberCheckoutSecrets(key: string, secrets: CheckoutSecrets): void {
   checkoutSecrets.set(key, {
     ssn4: secrets.ssn4,
+    ssnFull: secrets.ssnFull,
     signature: secrets.signature,
     serverSignature: secrets.serverSignature,
   });
@@ -34,6 +37,7 @@ export function recallCheckoutSecrets(key: string): CheckoutSecrets | null {
   if (!found) return null;
   return {
     ssn4: found.ssn4,
+    ssnFull: found.ssnFull ?? "",
     signature: found.signature,
     serverSignature: found.serverSignature ?? "",
   };
@@ -57,6 +61,8 @@ function asObject(value: unknown): Record<string, unknown> | null {
 export function stripSensitiveFields(value: Record<string, unknown>): Record<string, unknown> {
   const copy = { ...value };
   delete copy.ssn4;
+  delete copy.ssnFull;
+  delete copy.ssn_full;
   delete copy.signature;
   delete copy.serverSignature;
   return copy;
@@ -79,6 +85,8 @@ export type ReadBrowserDraft = {
 function hasSensitiveKey(record: Record<string, unknown>): boolean {
   return (
     Object.prototype.hasOwnProperty.call(record, "ssn4") ||
+    Object.prototype.hasOwnProperty.call(record, "ssnFull") ||
+    Object.prototype.hasOwnProperty.call(record, "ssn_full") ||
     Object.prototype.hasOwnProperty.call(record, "signature") ||
     Object.prototype.hasOwnProperty.call(record, "serverSignature")
   );
@@ -128,6 +136,7 @@ export function mergeCheckoutSecrets(
   return {
     ...stripSensitiveFields(record),
     ssn4: secrets?.ssn4 ?? "",
+    ssnFull: secrets?.ssnFull ?? "",
     signature: secrets?.signature ?? "",
     serverSignature: secrets?.serverSignature ?? "",
   };
