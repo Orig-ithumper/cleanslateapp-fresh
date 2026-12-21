@@ -345,7 +345,7 @@ test("staff section is labeled and is not a client decision", () => {
     text: "Eligibility screening (suggested)",
   });
   const text = blocks.map((block) => block.text).join("\n");
-  assert.match(text, /not shown to the client/);
+  assert.match(text, /plain-language qualification result/);
   assert.match(text, /Eligibility status: Likely eligible/);
   assert.match(text, /Suggested pathway: PC 1203\.4 \/ CR-180 \(auto-route\)/);
   assert.match(text, /Needs attorney review: No/);

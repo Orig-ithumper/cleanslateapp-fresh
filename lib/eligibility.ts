@@ -1,6 +1,7 @@
 /**
- * Staff-only eligibility suggestion. It does not change the fee, the
- * checkout, or anything the client sees.
+ * Eligibility suggestion used after a free intake is submitted.
+ * A payment link is offered only when the status is Likely eligible and the
+ * intake is not flagged for review. Staff still see the full screening notes.
  *
  * Pathways follow the May 2026 routing guide, using this form's fields:
  * record type, probation answers, the service the client chose, and the
@@ -585,7 +586,7 @@ export function screeningBlocks(result: ScreeningResult): ScreeningBlock[] {
     { type: "heading_2", text: "Eligibility screening (suggested)" },
     {
       type: "paragraph",
-      text: "For staff and the supervising attorney. This is a suggestion only and is not shown to the client. A supervising attorney still signs off before anything is filed.",
+      text: "For staff and the supervising attorney. This is a suggestion only. The client sees a plain-language qualification result, not these staff notes. A supervising attorney still signs off before anything is filed.",
     },
     { type: "bulleted_list_item", text: `Eligibility status: ${result.status}` },
     { type: "bulleted_list_item", text: `Suggested pathway: ${result.pathway}` },

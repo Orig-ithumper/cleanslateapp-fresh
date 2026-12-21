@@ -272,7 +272,6 @@ function readSocialSecurity(
 
 export const STEP_FIELD_KEYS = [
   [
-    "serviceType",
     "state",
     "fullName",
     "phone",
@@ -286,6 +285,7 @@ export const STEP_FIELD_KEYS = [
     "placeOfBirth",
   ],
   [
+    "serviceType",
     "recordType",
     "caseNumber",
     "countyResidence",

@@ -38,10 +38,11 @@ export default function TermsPage() {
 
         <h2 className="text-xl font-bold mt-6">3. Fees and payment</h2>
         <p>
-          Service fees are shown before checkout and charged through Stripe. Court filing fees
-          are separate, are set by the court, and are shown as estimates. Service fees cover the
-          preparation of your document packet, not any court fee, and are not contingent on the
-          outcome of your petition.
+          Intake is submitted first, without payment. If you appear likely eligible, service
+          fees are shown on your personal payment page and charged through Stripe. Court filing
+          fees are separate, are set by the court, and are shown as estimates. Service fees
+          cover the preparation of your document packet, not any court fee, and are not
+          contingent on the outcome of your petition.
         </p>
 
         <h2 className="text-xl font-bold mt-6">4. Refunds</h2>

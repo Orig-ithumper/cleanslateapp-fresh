@@ -28,21 +28,23 @@ Intake Workflow
 
 
 Plain Text
-Client Intake Form
+Client Intake Form (personal and case information first)
         ↓
-Eligibility Screening
+Free intake submission
         ↓
-Case Information Collection
+Notion Record Creation + Railway intake sync
         ↓
-Notion Record Creation
+Eligibility screening
         ↓
-Stripe Checkout Session
+If likely eligible: personal payment link emailed
+        ↓
+Stripe Checkout from /pay
         ↓
 Payment Confirmation
 Environment Variables
 Copy `.env.example` to `.env.local`. Names only are listed there. Do not put real keys in the repo.
 
-The app reads `NOTION_DATA_SOURCE_ID`, not `NOTION_DATABASE_ID`. `INTAKE_SERVICE_TOKEN` must match `SERVICE_TOKEN` on the Railway backend. `NEXT_PUBLIC_BASE_URL` is the public origin of this app (`https://apply.my-clean-slate.com`), not the Squarespace site at `https://www.my-clean-slate.com`.
+The app reads `NOTION_DATA_SOURCE_ID`, not `NOTION_DATABASE_ID`. `INTAKE_SERVICE_TOKEN` must match `SERVICE_TOKEN` on the Railway backend. `NEXT_PUBLIC_BASE_URL` is the public origin of this app (`https://apply.my-clean-slate.com`), not the Squarespace site at `https://www.my-clean-slate.com`. Set `PAYMENT_LINK_SECRET` before promoting a build that emails personal payment links. `RESEND_API_KEY` is used for those emails and for the existing payment-confirmation email.
 Development
 Install dependencies:
 
