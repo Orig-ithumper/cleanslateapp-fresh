@@ -130,6 +130,7 @@ test("filing answers include the new fields and the SSN only for the backend", (
   assert.equal("ssn4" in omitted, false);
   assert.equal("ssn_full" in omitted, false);
   assert.equal("eligibilityStatus" in omitted, false);
+  assert.equal("clientOutcome" in omitted, false);
 });
 
 test("filing answers can carry the staff screening suggestion", () => {
@@ -147,6 +148,7 @@ test("filing answers can carry the staff screening suggestion", () => {
   assert.equal(answers.eligibilityStatus, "Needs manual review");
   assert.equal(answers.suggestedPathway, "Manual review");
   assert.equal(answers.needsAttorneyReview, true);
+  assert.equal(answers.clientOutcome, "Attorney referral");
   assert.deepEqual(answers.eligibilityReasons, [
     "The record type needs a person to look at it.",
   ]);

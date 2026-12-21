@@ -20,8 +20,6 @@ import {
   FLAG_LABELS,
   SERVICES,
   VETERAN_REFUND_NOTE,
-  formatUsdFromCents,
-  veteranRefundCents,
   type FlagKey,
 } from "../lib/catalog";
 import {
@@ -63,7 +61,6 @@ import {
   packBrowserDraft,
   readBrowserDraft,
   recallCheckoutSecrets,
-  rememberCheckoutSecrets,
 } from "../lib/intake-browser-store";
 import {
   STEP_FIELD_KEYS,
@@ -486,8 +483,9 @@ export default function DynamicIntakeForm({
   const [dragKind, setDragKind] = useState<UploadKind | null>(null);
   const [draftReady, setDraftReady] = useState(false);
   const [reenterSensitive, setReenterSensitive] = useState(false);
+  const [submitting, setSubmitting] = useState(false);
+  const [submitError, setSubmitError] = useState<string | null>(null);
 
-  const selectedService = SERVICES.find((service) => service.value === serviceType) ?? null;
   const showRecord = selectedState === CALIFORNIA.name;
   const percent = Math.round((step / LAST_INTAKE_STEP) * 100);
   const years = incidentYears();
@@ -824,13 +822,12 @@ export default function DynamicIntakeForm({
     setStep((current) => Math.min(current + 1, LAST_INTAKE_STEP));
   }
 
-  function finish() {
+  async function finish() {
     if (uploading > 0) {
       setUploadError("Please wait for the upload to finish.");
       return;
     }
-    const token = newId();
-    const result = validateIntake(buildDraft(token));
+    const result = validateIntake(buildDraft(null));
     if (!result.ok) {
       const firstStep = STEP_FIELD_KEYS.findIndex((keys) =>
         keys.some((key) => result.errors[key])
@@ -842,20 +839,51 @@ export default function DynamicIntakeForm({
       pointAtFirstError(Object.keys(stepErrors).length ? stepErrors : result.errors, index);
       return;
     }
-    rememberCheckoutSecrets(token, {
-      ssn4: result.value.ssn4 ?? "",
-      ssnFull: result.value.ssnFull ?? "",
-      signature: result.value.signature,
-      serverSignature: result.value.serverSignature,
-    });
-    sessionStorage.setItem(`intake:${token}`, packBrowserDraft(result.value));
-    router.push(`/checkout?token=${token}`);
+    setSubmitting(true);
+    setSubmitError(null);
+    try {
+      const response = await fetch("/api/intake", {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify(result.value),
+      });
+      const payload = (await response.json().catch(() => ({}))) as {
+        error?: string;
+        recordId?: string;
+        eligibility?: unknown;
+        paymentUrl?: string | null;
+        emailSent?: boolean;
+      };
+      if (!response.ok) {
+        setSubmitError(payload.error ?? "Submission failed. Please try again.");
+        return;
+      }
+      sessionStorage.setItem(
+        "intake-result",
+        JSON.stringify({
+          recordId: payload.recordId,
+          eligibility: payload.eligibility,
+          paymentUrl: payload.paymentUrl ?? null,
+          emailSent: payload.emailSent === true,
+        })
+      );
+      try {
+        sessionStorage.removeItem(DRAFT_KEY);
+      } catch {
+        /* keep going even if the draft cannot be cleared */
+      }
+      router.push("/intake/received");
+    } catch {
+      setSubmitError("Network error. Please try again.");
+    } finally {
+      setSubmitting(false);
+    }
   }
 
   function handleSubmit(event: FormEvent) {
     event.preventDefault();
     if (step < LAST_INTAKE_STEP) goNext();
-    else finish();
+    else void finish();
   }
 
   function enqueueUpload(work: () => Promise<void>): Promise<void> {
@@ -998,7 +1026,9 @@ export default function DynamicIntakeForm({
           Expungement Intake Form
         </h1>
         <p className="mb-6 text-center text-gray-600">
-          Your answers allow us to generate county-specific California
+          Tell us about yourself and your case first. After you submit, we review
+          eligibility and email a personal payment link only if you appear likely
+          eligible. Filing Engine v2.0 then generates county-specific California
           record-relief paperwork.
         </p>
         <LegalDisclosure variant="banner" className="mb-6" />
@@ -1085,6 +1115,12 @@ export default function DynamicIntakeForm({
           </div>
         )}
 
+        {submitError ? (
+          <p role="alert" className="mb-4 text-sm text-red-700">
+            {submitError}
+          </p>
+        ) : null}
+
         <form noValidate onSubmit={handleSubmit}>
           <div ref={panelRef} tabIndex={-1} className="outline-none">
             <h2 className="mb-5 text-lg font-semibold text-indigo-800">
@@ -1093,41 +1129,6 @@ export default function DynamicIntakeForm({
 
             {step === 0 && (
               <div className="space-y-5">
-                <fieldset id="serviceType">
-                  <legend className="mb-2 block text-sm font-medium text-gray-800">
-                    Select your service *
-                  </legend>
-                  <div className="space-y-2">
-                    {SERVICES.map((option) => (
-                      <label
-                        key={option.value}
-                        className="flex cursor-pointer flex-col gap-2 rounded-md border px-3 py-3 sm:flex-row sm:items-start sm:justify-between"
-                      >
-                        <span className="flex min-w-0 items-start gap-3">
-                          <input
-                            type="radio"
-                            name="serviceType"
-                            value={option.value}
-                            checked={serviceType === option.value}
-                            onChange={(event) => setServiceType(event.target.value)}
-                            className="mt-1"
-                          />
-                          <span className="min-w-0">
-                            <span className="block font-medium">{option.label}</span>
-                            <span className="block text-sm text-gray-600">
-                              {option.description}
-                            </span>
-                          </span>
-                        </span>
-                        <span className="pl-7 text-sm font-semibold text-gray-700 sm:pl-0">
-                          ${option.fee}
-                        </span>
-                      </label>
-                    ))}
-                  </div>
-                  <FieldError id="serviceType-error" message={errors.serviceType} />
-                </fieldset>
-
                 <div id="state">
                   <label htmlFor="state-select" className="mb-1.5 block text-sm font-medium text-gray-800">
                     Select your state *
@@ -1146,26 +1147,13 @@ export default function DynamicIntakeForm({
                     <option value={CALIFORNIA.name}>{CALIFORNIA.name}</option>
                   </select>
                   <FieldError id="state-error" message={errors.state} />
-                  {showRecord && selectedService && (
-                    <div className="mt-4 space-y-1 rounded-md bg-indigo-50 p-4">
-                      <p className="font-semibold text-indigo-700">
-                        Estimated Court Filing Fee: ${CALIFORNIA.estimatedCourtFilingFee}
-                      </p>
-                      <p className="text-sm text-gray-700">
-                        Waiver Available: {CALIFORNIA.waiverAvailable ? "Yes" : "No"}
-                      </p>
-                      <p className="text-sm text-gray-700">
-                        Service Fee ({selectedService.label}): ${selectedService.fee}
-                      </p>
-                      <p className="mt-1 border-t border-indigo-200 pt-1 font-semibold text-indigo-700">
-                        Service Fee Due Now: ${selectedService.fee}
-                      </p>
-                      <p className="text-sm text-gray-700">
-                        {VETERAN_REFUND_NOTE} On this service, that refund is{" "}
-                        {formatUsdFromCents(veteranRefundCents(selectedService.fee))}.
-                      </p>
-                    </div>
-                  )}
+                  {showRecord ? (
+                    <p className="mt-3 text-sm text-gray-600">
+                      Next you will add your case details and choose the kind of
+                      record relief you are seeking. Payment is requested only
+                      after we review eligibility.
+                    </p>
+                  ) : null}
                 </div>
 
                 <div id="fullName">
@@ -1301,6 +1289,40 @@ export default function DynamicIntakeForm({
 
             {step === 1 && (
               <div className="space-y-5">
+                <fieldset id="serviceType">
+                  <legend className="mb-2 block text-sm font-medium text-gray-800">
+                    What kind of relief are you seeking? *
+                  </legend>
+                  <p className="mb-2 text-xs text-gray-600">
+                    Choose the service that matches your request. Fees are shown
+                    later, and only if you appear likely eligible.
+                  </p>
+                  <div className="space-y-2">
+                    {SERVICES.map((option) => (
+                      <label
+                        key={option.value}
+                        className="flex cursor-pointer items-start gap-3 rounded-md border px-3 py-3"
+                      >
+                        <input
+                          type="radio"
+                          name="serviceType"
+                          value={option.value}
+                          checked={serviceType === option.value}
+                          onChange={(event) => setServiceType(event.target.value)}
+                          className="mt-1"
+                        />
+                        <span className="min-w-0">
+                          <span className="block font-medium">{option.label}</span>
+                          <span className="block text-sm text-gray-600">
+                            {option.description}
+                          </span>
+                        </span>
+                      </label>
+                    ))}
+                  </div>
+                  <FieldError id="serviceType-error" message={errors.serviceType} />
+                </fieldset>
+
                 <div id="recordType">
                   <label htmlFor="record-type" className="mb-1.5 block text-sm font-medium text-gray-800">
                     Type of Record *
@@ -1939,9 +1961,11 @@ export default function DynamicIntakeForm({
             ) : (
               <button
                 type="submit"
-                className="rounded-xl bg-green-600 px-4 py-2.5 text-sm font-semibold text-white shadow hover:bg-green-700 focus-visible:outline focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-green-800 sm:px-6 sm:text-base"
+                disabled={submitting}
+                aria-busy={submitting}
+                className="rounded-xl bg-green-600 px-4 py-2.5 text-sm font-semibold text-white shadow hover:bg-green-700 focus-visible:outline focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-green-800 disabled:opacity-50 sm:px-6 sm:text-base"
               >
-                Continue to Checkout
+                {submitting ? "Submitting…" : "Submit intake"}
               </button>
             )}
           </div>

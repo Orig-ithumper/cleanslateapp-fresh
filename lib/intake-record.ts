@@ -1,5 +1,6 @@
 import { FLAG_KEYS, FLAG_LABELS, formatUsdFromCents, veteranRefundDueCents } from "./catalog.ts";
 import type { ScreeningResult } from "./eligibility.ts";
+import { clientOutcome } from "./eligibility-offer.ts";
 import { reliefSummary } from "./filing-contract.ts";
 import { YES_NO_QUESTIONS } from "./intake-options.ts";
 import type { AdditionalCase, Offense, ValidIntake, YesNo } from "./intake-validation.ts";
@@ -403,6 +404,7 @@ export function filingAnswers(
     answers.suggestedPathway = extra.screening.pathway;
     answers.needsAttorneyReview = extra.screening.needsAttorneyReview;
     answers.eligibilityReasons = extra.screening.reasons;
+    answers.clientOutcome = clientOutcome(extra.screening);
   }
   return answers;
 }

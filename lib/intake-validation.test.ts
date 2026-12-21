@@ -175,6 +175,8 @@ test("rejects the blank fields a petition and a callback need", () => {
   assert.equal(result.ok, false);
   if (result.ok) return;
   assert.equal(result.errors.serviceType, "Select a service.");
+  assert.equal(errorsForStep(result.errors, 1).serviceType, "Select a service.");
+  assert.equal(errorsForStep(result.errors, 0).serviceType, undefined);
   assert.equal(result.errors.state, "Select your state.");
   assert.equal(result.errors.fullName, "Full legal name is required");
   assert.equal(result.errors.email, "Valid email address is required");

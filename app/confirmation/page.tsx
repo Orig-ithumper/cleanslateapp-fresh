@@ -26,13 +26,12 @@ export default async function ConfirmationPage({
           <>
             <h1 className="mb-3 text-3xl font-extrabold text-indigo-700">Payment Successful</h1>
             <p className="mb-2 text-gray-700">
-              Thank you. Your payment has been received and your intake has been submitted
-              successfully.
+              Thank you. Your payment has been received.
             </p>
             <p className="mb-6 text-gray-700">
-              You may close this page. We will prepare your documents from the answers you
-              provided and contact you at the email address on file. A confirmation email
-              will follow. Check your junk or spam folder if you do not see it.
+              You may close this page. Filing Engine v2.0 will generate your county-specific
+              packet from the answers you provided. A confirmation email will follow. Check
+              your junk or spam folder if you do not see it.
             </p>
           </>
         ) : (
