@@ -1,10 +1,15 @@
 import { NextRequest, NextResponse } from "next/server";
 import Stripe from "stripe";
 import { Client } from "@notionhq/client";
-import { serviceFeeCents } from "../../../../lib/catalog";
+import { formatUsdFromCents, serviceFeeCents } from "../../../../lib/catalog";
 import { paymentConfirmationEmail } from "../../../../lib/email/Payment-Confirmation";
 import { errorSummary } from "../../../../lib/error-summary";
 import { siteOrigin } from "../../../../lib/site";
+import {
+  chargedAmountCents,
+  checkoutPaymentIsSettled,
+  validateCheckoutPayment,
+} from "../../../../lib/stripe-checkout";
 
 export const runtime = "nodejs";
 export const dynamic = "force-dynamic";
@@ -105,7 +110,7 @@ export async function POST(req: NextRequest) {
   }
 
   const session = event.data.object as Stripe.Checkout.Session;
-  if (session.payment_status !== "paid" || session.mode !== "payment") {
+  if (!checkoutPaymentIsSettled(session.payment_status) || session.mode !== "payment") {
     console.warn(
       `[stripe-webhook] Ignoring session ${session.id} with payment_status=${session.payment_status}`
     );
@@ -119,18 +124,16 @@ export async function POST(req: NextRequest) {
   }
 
   const serviceType = session.metadata?.serviceType;
-  if (serviceType) {
-    const expected = serviceFeeCents(serviceType);
-    if (
-      expected == null ||
-      session.amount_total !== expected ||
-      session.currency !== "usd"
-    ) {
-      console.error(
-        `[stripe-webhook] Amount mismatch for session ${session.id}: expected ${expected} ${serviceType}, received ${session.amount_total} ${session.currency}`
-      );
-      return json({ error: "Payment amount did not match the service fee" }, 500);
-    }
+  const expected = serviceType ? serviceFeeCents(serviceType) : null;
+  const validation =
+    expected == null
+      ? { ok: false as const, kind: "mismatch" as const, message: "unknown service" }
+      : validateCheckoutPayment(session, expected);
+  if (!validation.ok) {
+    console.error(
+      `[stripe-webhook] Amount mismatch for session ${session.id}: expected ${expected} ${serviceType}, received subtotal=${session.amount_subtotal} total=${session.amount_total} discount=${session.total_details?.amount_discount} ${session.currency} (${validation.message})`
+    );
+    return json({ error: "Payment amount did not match the service fee" }, 500);
   }
 
   const notion = getNotion();
@@ -177,9 +180,7 @@ export async function POST(req: NextRequest) {
         day: "numeric",
         timeZone: "America/Los_Angeles",
       }),
-      serviceFee: formatMoney(
-        numberValue(properties["Service Fee"]) || (session.amount_total ?? 0) / 100
-      ),
+      serviceFee: formatUsdFromCents(chargedAmountCents(session)),
       estimatedCourtFilingFee: formatMoney(numberValue(properties["Filing Fee"])),
       siteUrl: siteOrigin(),
     });
