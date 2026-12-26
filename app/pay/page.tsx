@@ -158,6 +158,9 @@ function PayPageInner() {
               {submitting ? "Processing…" : `Pay $${fee.toFixed(2)}`}
             </button>
             <p className="mt-3 text-center text-xs text-gray-600">
+              If you have a promotion code, you can enter it on the Stripe checkout page.
+            </p>
+            <p className="mt-3 text-center text-xs text-gray-600">
               By clicking Pay you agree to our{" "}
               <Link href="/terms" className="underline">
                 Terms of Service

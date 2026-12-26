@@ -173,6 +173,7 @@ export async function POST(req: NextRequest) {
         notionRecordId: verified.recordId,
         serviceType: summary.serviceType,
       },
+      allow_promotion_codes: true,
       success_url: `${origin}/confirmation?id=${encodeURIComponent(verified.recordId)}`,
       cancel_url: `${origin}/pay?token=${encodeURIComponent(token)}`,
     });
