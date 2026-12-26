@@ -9,6 +9,7 @@ import {
 } from "../../../lib/notion-intake";
 import { browserCorsHeaders, isAllowedBrowserOrigin } from "../../../lib/origin";
 import { verifyPaymentLinkToken } from "../../../lib/payment-link";
+import { paymentStatusIsSettled } from "../../../lib/payment-status";
 import { clientAddress, createRateLimiter } from "../../../lib/rate-limit";
 import { siteOrigin } from "../../../lib/site";
 import { Client } from "@notionhq/client";
@@ -95,7 +96,8 @@ export async function GET(req: NextRequest) {
     req,
     {
       ok: true,
-      paid: summary.paymentStatus === "Paid",
+      paid: paymentStatusIsSettled(summary.paymentStatus),
+      waived: summary.paymentStatus === "Waived",
       mayPay,
       firstName: summary.fullName.trim().split(/\s+/)[0] || "",
       serviceType: summary.serviceType,
@@ -132,8 +134,19 @@ export async function POST(req: NextRequest) {
     return json(req, { error: loaded.error }, loaded.status);
   }
   const { summary, verified, mayPay } = loaded;
-  if (summary.paymentStatus === "Paid") {
-    return json(req, { error: "This intake is already paid.", paid: true, recordId: summary.recordId }, 409);
+  if (paymentStatusIsSettled(summary.paymentStatus)) {
+    return json(
+      req,
+      {
+        error:
+          summary.paymentStatus === "Waived"
+            ? "This intake fee is already waived."
+            : "This intake is already paid.",
+        paid: true,
+        recordId: summary.recordId,
+      },
+      409
+    );
   }
   if (!mayPay) {
     return json(

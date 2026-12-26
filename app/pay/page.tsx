@@ -8,6 +8,7 @@ import { CALIFORNIA, VETERAN_REFUND_NOTE } from "../../lib/catalog";
 
 type PaySummary = {
   paid?: boolean;
+  waived?: boolean;
   mayPay?: boolean;
   firstName?: string;
   serviceType?: string;
@@ -132,8 +133,9 @@ function PayPageInner() {
         <LegalDisclosure className="mb-4" />
         {summary.paid ? (
           <p className="rounded-md border border-green-200 bg-green-50 px-4 py-3 text-sm text-green-950">
-            This intake is already paid. After payment, Filing Engine v2.0 generates your
-            county-specific packet.
+            {summary.waived
+              ? "This intake service fee is already waived. Filing Engine v2.0 generates your county-specific packet."
+              : "This intake is already paid. After payment, Filing Engine v2.0 generates your county-specific packet."}
           </p>
         ) : !summary.mayPay ? (
           <p className="rounded-md border border-amber-200 bg-amber-50 px-4 py-3 text-sm text-amber-950">

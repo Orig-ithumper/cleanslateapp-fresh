@@ -1,10 +1,11 @@
 import { NextRequest, NextResponse } from "next/server";
 import Stripe from "stripe";
 import { Client } from "@notionhq/client";
-import { formatUsdFromCents, serviceFeeCents } from "../../../../lib/catalog";
-import { paymentConfirmationEmail } from "../../../../lib/email/Payment-Confirmation";
+import { serviceFeeCents } from "../../../../lib/catalog";
 import { errorSummary } from "../../../../lib/error-summary";
-import { siteOrigin } from "../../../../lib/site";
+import { savedIntakeFromNotionPage } from "../../../../lib/notion-intake";
+import { paymentStatusIsSettled } from "../../../../lib/payment-status";
+import { sendSettlementConfirmation } from "../../../../lib/payment-settlement";
 import {
   chargedAmountCents,
   checkoutPaymentIsSettled,
@@ -31,56 +32,6 @@ function getNotion(): Client | null {
   const auth = process.env.NOTION_API_KEY;
   if (!auth) return null;
   return new Client({ auth });
-}
-
-function asRecord(value: unknown): Record<string, unknown> | null {
-  if (!value || typeof value !== "object") return null;
-  return value as Record<string, unknown>;
-}
-
-function getTitle(property: unknown): string {
-  const title = asRecord(property)?.title;
-  if (!Array.isArray(title)) return "";
-  return title
-    .map((item) => {
-      const record = asRecord(item);
-      const plain = record?.plain_text;
-      if (typeof plain === "string") return plain;
-      const text = asRecord(record?.text);
-      return typeof text?.content === "string" ? text.content : "";
-    })
-    .join("");
-}
-
-function getRichText(property: unknown): string {
-  const richText = asRecord(property)?.rich_text;
-  if (!Array.isArray(richText)) return "";
-  return richText
-    .map((item) => {
-      const record = asRecord(item);
-      const plain = record?.plain_text;
-      if (typeof plain === "string") return plain;
-      const text = asRecord(record?.text);
-      return typeof text?.content === "string" ? text.content : "";
-    })
-    .join("");
-}
-
-function selectName(property: unknown): string {
-  const name = asRecord(asRecord(property)?.select)?.name;
-  return typeof name === "string" ? name : "";
-}
-
-function numberValue(property: unknown): number {
-  const value = asRecord(property)?.number;
-  return typeof value === "number" ? value : 0;
-}
-
-function formatMoney(value: number): string {
-  return new Intl.NumberFormat("en-US", {
-    style: "currency",
-    currency: "USD",
-  }).format(value || 0);
 }
 
 export async function POST(req: NextRequest) {
@@ -144,10 +95,13 @@ export async function POST(req: NextRequest) {
 
   try {
     const existing = await notion.pages.retrieve({ page_id: recordId });
-    const properties = asRecord(asRecord(existing)?.properties) ?? {};
-    const alreadyPaid = selectName(properties["Payment Status"]) === "Paid";
+    const summary = savedIntakeFromNotionPage(recordId, existing);
+    if (!summary) {
+      throw new Error("Notion record could not be read");
+    }
+    const alreadySettled = paymentStatusIsSettled(summary.paymentStatus);
 
-    if (!alreadyPaid) {
+    if (!alreadySettled) {
       await notion.pages.update({
         page_id: recordId,
         properties: {
@@ -156,53 +110,24 @@ export async function POST(req: NextRequest) {
       });
     }
 
-    const customerName = getTitle(properties.Name);
-    const customerEmail =
-      typeof asRecord(properties.Email)?.email === "string"
-        ? (asRecord(properties.Email)?.email as string)
-        : "";
-    if (!customerEmail) {
+    if (!summary.email) {
       throw new Error("Notion record does not contain a customer email");
     }
 
-    const customerFirstName = customerName.trim().split(/\s+/)[0] || "Customer";
-    const emailHtml = paymentConfirmationEmail({
-      customerFirstName,
-      customerName,
-      customerEmail,
-      orderId: session.id,
-      serviceType: selectName(properties["Service Type"]) || serviceType || "Not provided",
-      county: getRichText(properties.County) || "Not provided",
-      caseNumber: getRichText(properties["Case Number"]) || "Not provided",
-      paymentDate: new Date(session.created * 1000).toLocaleDateString("en-US", {
-        year: "numeric",
-        month: "long",
-        day: "numeric",
-        timeZone: "America/Los_Angeles",
-      }),
-      serviceFee: formatUsdFromCents(chargedAmountCents(session)),
-      estimatedCourtFilingFee: formatMoney(numberValue(properties["Filing Fee"])),
-      siteUrl: siteOrigin(),
-    });
-
-    const resendResponse = await fetch("https://api.resend.com/emails", {
-      method: "POST",
-      headers: {
-        Authorization: `Bearer ${process.env.RESEND_API_KEY}`,
-        "Content-Type": "application/json",
-        "Idempotency-Key": `payment-confirmation/${session.id}`,
+    const email = await sendSettlementConfirmation({
+      summary: {
+        ...summary,
+        serviceType: summary.serviceType || serviceType || "Not provided",
       },
-      body: JSON.stringify({
-        from: "My-Clean-Slate <payments@notifications.my-clean-slate.com>",
-        to: [customerEmail],
-        subject: "Payment Confirmed | My-Clean-Slate",
-        html: emailHtml,
-      }),
+      orderId: session.id,
+      chargedCents: chargedAmountCents(session),
+      paymentDate: new Date(session.created * 1000),
+      idempotencyKey: `payment-confirmation/${session.id}`,
     });
 
-    if (!resendResponse.ok) {
+    if (!email.ok) {
       console.error(
-        `[stripe-webhook] Resend failed (${resendResponse.status}) for session ${session.id}`
+        `[stripe-webhook] Resend failed for session ${session.id}`
       );
       return json({ error: "Confirmation email failed" }, 500);
     }

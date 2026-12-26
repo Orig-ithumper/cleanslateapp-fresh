@@ -59,10 +59,7 @@ export function createPaymentLinkToken(
   return `${body}.${sign(body, secret)}`;
 }
 
-export function verifyPaymentLinkToken(
-  token: string,
-  now = Date.now()
-): PaymentLinkPayload | null {
+function readPaymentLinkPayload(token: string): PaymentLinkPayload | null {
   const secret = paymentLinkSecret();
   if (!secret || typeof token !== "string") return null;
   const parts = token.split(".");
@@ -83,10 +80,34 @@ export function verifyPaymentLinkToken(
   if (typeof record.recordId !== "string" || !RECORD_ID.test(record.recordId)) {
     return null;
   }
-  if (typeof record.exp !== "number" || !Number.isFinite(record.exp) || record.exp <= now) {
+  if (typeof record.exp !== "number" || !Number.isFinite(record.exp)) {
     return null;
   }
   return { recordId: record.recordId.toLowerCase(), exp: record.exp };
+}
+
+export function verifyPaymentLinkToken(
+  token: string,
+  now = Date.now()
+): PaymentLinkPayload | null {
+  const payload = readPaymentLinkPayload(token);
+  if (!payload || payload.exp <= now) return null;
+  return payload;
+}
+
+/**
+ * Founder lookup may use an expired personal payment link.
+ * The HMAC still has to match, so a guessed token cannot open a case.
+ */
+export function paymentLinkRecordId(
+  token: string,
+  options?: { allowExpired?: boolean; now?: number }
+): string | null {
+  const payload = readPaymentLinkPayload(token);
+  if (!payload) return null;
+  const now = options?.now ?? Date.now();
+  if (!options?.allowExpired && payload.exp <= now) return null;
+  return payload.recordId;
 }
 
 export function paymentPageUrl(origin: string, token: string): string {

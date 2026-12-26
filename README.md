@@ -44,7 +44,7 @@ Payment Confirmation
 Environment Variables
 Copy `.env.example` to `.env.local`. Names only are listed there. Do not put real keys in the repo.
 
-The app reads `NOTION_DATA_SOURCE_ID`, not `NOTION_DATABASE_ID`. `INTAKE_SERVICE_TOKEN` must match `SERVICE_TOKEN` on the Railway backend. `NEXT_PUBLIC_BASE_URL` is the public origin of this app (`https://apply.my-clean-slate.com`), not the Squarespace site at `https://www.my-clean-slate.com`. Set `PAYMENT_LINK_SECRET` before promoting a build that emails personal payment links. `RESEND_API_KEY` is used for those emails and for the existing payment-confirmation email.
+The app reads `NOTION_DATA_SOURCE_ID`, not `NOTION_DATABASE_ID`. `INTAKE_SERVICE_TOKEN` must match `SERVICE_TOKEN` on the Railway backend. `NEXT_PUBLIC_BASE_URL` is the public origin of this app (`https://apply.my-clean-slate.com`), not the Squarespace site at `https://www.my-clean-slate.com`. Set `PAYMENT_LINK_SECRET` before promoting a build that emails personal payment links. `RESEND_API_KEY` is used for those emails and for the existing payment-confirmation email. Set `FOUNDER_COMP_SECRET` before using the private founder-comp page at `/founder/comp`. If that secret is missing, founder-comp access stays closed.
 Development
 Install dependencies:
 
