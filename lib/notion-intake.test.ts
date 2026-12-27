@@ -28,6 +28,7 @@ test("paid, review, and ineligible Notion records cannot open payment", () => {
   const summary = savedIntakeFromNotionPage("aaaaaaaa-bbbb-4ccc-8ddd-eeeeeeeeeeee", page);
   assert.ok(summary);
   assert.equal(savedIntakeMayPay({ ...summary!, paymentStatus: "Paid" }, false), false);
+  assert.equal(savedIntakeMayPay({ ...summary!, paymentStatus: "Waived" }, false), false);
   assert.equal(savedIntakeMayPay(summary!, true), false);
   assert.equal(
     savedIntakeMayPay({ ...summary!, eligibilityStatus: "Likely not eligible" }, false),

@@ -39,6 +39,7 @@ function json(body: Record<string, unknown>, status = 200) {
 
 type PageFilter =
   | { property: "Payment Status"; select: { equals: "Paid" } }
+  | { property: "Payment Status"; select: { equals: "Waived" } }
   | { timestamp: "created_time"; created_time: { on_or_after: string } };
 
 async function pageIdsForQuery(
@@ -77,12 +78,13 @@ async function pageIdsForQuery(
 async function protectedPageIds(notion: Client, dataSourceId: string, now: number): Promise<string[]> {
   const recent = new Date(now - ABANDONED_AFTER_MS).toISOString();
   const paid: PageFilter = { property: "Payment Status", select: { equals: "Paid" } };
+  const waived: PageFilter = { property: "Payment Status", select: { equals: "Waived" } };
   const fresh: PageFilter = {
     timestamp: "created_time",
     created_time: { on_or_after: recent },
   };
   const ids = new Set<string>();
-  for (const filter of [paid, fresh]) {
+  for (const filter of [paid, waived, fresh]) {
     for (const inTrash of [false, true]) {
       for (const id of await pageIdsForQuery(notion, dataSourceId, filter, inTrash)) {
         ids.add(id);

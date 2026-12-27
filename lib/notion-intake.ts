@@ -2,6 +2,7 @@ import { Client } from "@notionhq/client";
 import { clientQualifiesForPayment } from "./eligibility-offer.ts";
 import type { EligibilityStatus } from "./eligibility.ts";
 import { ELIGIBILITY_STATUSES } from "./eligibility.ts";
+import { paymentStatusIsSettled } from "./payment-status.ts";
 
 export type SavedIntakeSummary = {
   recordId: string;
@@ -91,7 +92,7 @@ export function savedIntakeMayPay(
   summary: SavedIntakeSummary,
   needsAttorneyReview: boolean | null
 ): boolean {
-  if (summary.paymentStatus === "Paid") return false;
+  if (paymentStatusIsSettled(summary.paymentStatus)) return false;
   if (needsAttorneyReview === true) return false;
   if (!summary.eligibilityStatus) {
     // Older pages may not have the optional Eligibility Status column.

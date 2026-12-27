@@ -33,3 +33,14 @@ test("payment tokens are not issued without a signing secret", () => {
   delete process.env.PAYMENT_LINK_SECRET;
   assert.equal(createPaymentLinkToken(RECORD_ID), null);
 });
+
+test("founder lookup can read an expired payment token when the signature matches", async () => {
+  const { paymentLinkRecordId } = await import("./payment-link.ts");
+  process.env.PAYMENT_LINK_SECRET = "test-payment-link-secret";
+  const now = 1_700_000_000_000;
+  const token = createPaymentLinkToken(RECORD_ID, now, 1000);
+  assert.ok(token);
+  assert.equal(verifyPaymentLinkToken(token!, now + 1001), null);
+  assert.equal(paymentLinkRecordId(token!, { allowExpired: true, now: now + 1001 }), RECORD_ID);
+  assert.equal(paymentLinkRecordId(`${token}x`, { allowExpired: true, now: now + 1001 }), null);
+});
