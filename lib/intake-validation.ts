@@ -79,6 +79,8 @@ export type AdditionalCase = {
   recordType: string;
   convictionDate: string;
   courtBranch: string;
+  reduceToMisdemeanor: YesNo;
+  reduceToInfraction: YesNo;
   offenses: Offense[];
 };
 
@@ -127,6 +129,8 @@ export type ValidIntake = {
   probationNumber: string;
   daCaseNumber: string;
   offenses: Offense[];
+  reduceToMisdemeanor: YesNo;
+  reduceToInfraction: YesNo;
   reliefStatute: ReliefStatute | "";
   reliefBasis: ReliefBasis | "";
   interestsOfJusticeExplanation: string;
@@ -353,6 +357,22 @@ export function errorsForStep(errors: FieldErrors, step: number): FieldErrors {
   return picked;
 }
 
+/** First intake step that owns one of these field errors, or -1 when none match. */
+export function firstStepWithErrors(errors: FieldErrors): number {
+  return STEP_FIELD_KEYS.findIndex((keys) => keys.some((key) => Boolean(errors[key])));
+}
+
+/** Reads `{ fields }` from a 422 intake response into the form's error map. */
+export function fieldErrorsFromResponse(value: unknown): FieldErrors {
+  const record = asRecord(value);
+  if (!record) return {};
+  const errors: FieldErrors = {};
+  for (const [key, message] of Object.entries(record)) {
+    if (typeof message === "string" && message.trim()) errors[key] = message;
+  }
+  return errors;
+}
+
 function asRecord(value: unknown): Record<string, unknown> | null {
   if (!value || typeof value !== "object" || Array.isArray(value)) return null;
   return value as Record<string, unknown>;
@@ -518,6 +538,8 @@ export function incompleteIntakeDraft(input: unknown): Record<string, unknown> |
     probationNumber: record.probationNumber ?? "",
     daCaseNumber: record.daCaseNumber ?? "",
     offenses: Array.isArray(record.offenses) ? record.offenses : [],
+    reduceToMisdemeanor: record.reduceToMisdemeanor ?? "",
+    reduceToInfraction: record.reduceToInfraction ?? "",
     reliefStatute: record.reliefStatute ?? "",
     reliefBasis: record.reliefBasis ?? "",
     interestsOfJusticeExplanation: record.interestsOfJusticeExplanation ?? "",
@@ -763,6 +785,46 @@ function readYesNoFlag(value: unknown, errors: FieldErrors, key: string, require
   return parsed || "no";
 }
 
+function offenseYesNo(
+  offenses: unknown,
+  key: "reduceToMisdemeanor" | "reduceToInfraction"
+): YesNo {
+  if (!Array.isArray(offenses)) return "";
+  for (const item of offenses) {
+    const row = asRecord(item);
+    if (!row || offenseIsBlank(row)) continue;
+    const parsed = yesNo(row[key]);
+    if (parsed === "yes" || parsed === "no") return parsed;
+  }
+  return "";
+}
+
+/**
+ * Felony reduction answers live on the case in the form, and on each offense
+ * after the first validation. A posted ValidIntake used to drop the case-level
+ * keys, so a second pass must accept either place.
+ */
+function readReductionAnswer(
+  source: Record<string, unknown>,
+  key: "reduceToMisdemeanor" | "reduceToInfraction",
+  required: boolean,
+  errors: FieldErrors,
+  errorKey: string,
+  errorMessage: string
+): YesNo {
+  if (!required) return "no";
+  const direct = yesNo(source[key]);
+  if (direct === null) {
+    errors[errorKey] = errorMessage;
+    return "";
+  }
+  if (direct) return direct;
+  const fromOffense = offenseYesNo(source.offenses, key);
+  if (fromOffense) return fromOffense;
+  errors[errorKey] = errorMessage;
+  return "";
+}
+
 function readAgencies(value: unknown, errors: FieldErrors): ServiceAgency[] {
   if (value === undefined || value === null || (Array.isArray(value) && value.length === 0)) {
     return [];
@@ -963,12 +1025,22 @@ export function validateIntake(
   const needsFacts = needsConvictionFacts(serviceName);
   const askReduction =
     serviceName === "Felony Reduction (17(b))" || recordType === "Felony";
-  const reduceToMisdemeanor = askReduction
-    ? readYesNoFlag(record.reduceToMisdemeanor, errors, "reduceToMisdemeanor", true)
-    : "no";
-  const reduceToInfraction = askReduction
-    ? readYesNoFlag(record.reduceToInfraction, errors, "reduceToInfraction", true)
-    : "no";
+  const reduceToMisdemeanor = readReductionAnswer(
+    record,
+    "reduceToMisdemeanor",
+    askReduction,
+    errors,
+    "reduceToMisdemeanor",
+    "Choose Yes or No."
+  );
+  const reduceToInfraction = readReductionAnswer(
+    record,
+    "reduceToInfraction",
+    askReduction,
+    errors,
+    "reduceToInfraction",
+    "Choose Yes or No."
+  );
 
   const convictionDate = text(record.convictionDate);
   if (needsFacts) {
@@ -1248,22 +1320,24 @@ export function validateIntake(
             errors.additionalCases = `${label}: enter a real conviction date that is not in the future.`;
           } else {
             const rowAsksReduction = rowType === "Felony";
-            let rowReduceMisdemeanor: YesNo = "no";
-            let rowReduceInfraction: YesNo = "no";
-            if (rowAsksReduction) {
-              const rowReduceM = yesNo(row.reduceToMisdemeanor);
-              const rowReduceI = yesNo(row.reduceToInfraction);
-              if (!rowReduceM) {
-                errors.additionalCases = `${label}: choose whether to reduce the felony to a misdemeanor.`;
-                return;
-              }
-              if (!rowReduceI) {
-                errors.additionalCases = `${label}: choose whether to reduce it to an infraction.`;
-                return;
-              }
-              rowReduceMisdemeanor = rowReduceM;
-              rowReduceInfraction = rowReduceI;
-            }
+            const rowReduceMisdemeanor = readReductionAnswer(
+              row,
+              "reduceToMisdemeanor",
+              rowAsksReduction,
+              errors,
+              "additionalCases",
+              `${label}: choose whether to reduce the felony to a misdemeanor.`
+            );
+            if (errors.additionalCases) return;
+            const rowReduceInfraction = readReductionAnswer(
+              row,
+              "reduceToInfraction",
+              rowAsksReduction,
+              errors,
+              "additionalCases",
+              `${label}: choose whether to reduce it to an infraction.`
+            );
+            if (errors.additionalCases) return;
             const local: FieldErrors = {};
             const rowOffenses = readOffenses(
               row.offenses,
@@ -1287,6 +1361,8 @@ export function validateIntake(
               recordType: rowType,
               convictionDate: needsFacts ? rowDate : rowDate && isNotFutureDate(rowDate, now) ? rowDate : "",
               courtBranch: rowBranch,
+              reduceToMisdemeanor: rowReduceMisdemeanor,
+              reduceToInfraction: rowReduceInfraction,
               offenses: rowOffenses,
             });
           }
@@ -1414,6 +1490,8 @@ export function validateIntake(
       probationNumber,
       daCaseNumber,
       offenses,
+      reduceToMisdemeanor,
+      reduceToInfraction,
       reliefStatute,
       reliefBasis,
       interestsOfJusticeExplanation: needsExplanation ? interestsOfJusticeExplanation : "",

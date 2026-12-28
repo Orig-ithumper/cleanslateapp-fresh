@@ -65,6 +65,8 @@ import {
 import {
   STEP_FIELD_KEYS,
   errorsForStep,
+  fieldErrorsFromResponse,
+  firstStepWithErrors,
   validateIntake,
   INTAKE_DRAFT_KEY,
   type FieldErrors,
@@ -603,9 +605,7 @@ export default function DynamicIntakeForm({
           submissionId: stored.submissionId,
         });
         if (!checked.ok) {
-          const firstStep = STEP_FIELD_KEYS.findIndex((keys) =>
-            keys.some((key) => checked.errors[key])
-          );
+          const firstStep = firstStepWithErrors(checked.errors);
           const index = firstStep === -1 ? 0 : firstStep;
           const stepErrors = errorsForStep(checked.errors, index);
           setStep(index);
@@ -797,6 +797,16 @@ export default function DynamicIntakeForm({
     focusRequest.current = { errors: stepErrors, step: index };
   }
 
+  function showValidationErrors(nextErrors: FieldErrors, fallbackStep: number) {
+    const firstStep = firstStepWithErrors(nextErrors);
+    const index = firstStep === -1 ? fallbackStep : firstStep;
+    const stepErrors = errorsForStep(nextErrors, index);
+    const shown = Object.keys(stepErrors).length ? stepErrors : nextErrors;
+    setStep(index);
+    setErrors(shown);
+    pointAtFirstError(shown, index);
+  }
+
   function validateStep(index: number, returnToken: string | null = null): boolean {
     const result = validateIntake(buildDraft(returnToken));
     if (result.ok) {
@@ -829,14 +839,7 @@ export default function DynamicIntakeForm({
     }
     const result = validateIntake(buildDraft(null));
     if (!result.ok) {
-      const firstStep = STEP_FIELD_KEYS.findIndex((keys) =>
-        keys.some((key) => result.errors[key])
-      );
-      const index = firstStep === -1 ? step : firstStep;
-      setStep(index);
-      const stepErrors = errorsForStep(result.errors, index);
-      setErrors(Object.keys(stepErrors).length ? stepErrors : result.errors);
-      pointAtFirstError(Object.keys(stepErrors).length ? stepErrors : result.errors, index);
+      showValidationErrors(result.errors, step);
       return;
     }
     setSubmitting(true);
@@ -849,12 +852,19 @@ export default function DynamicIntakeForm({
       });
       const payload = (await response.json().catch(() => ({}))) as {
         error?: string;
+        fields?: unknown;
         recordId?: string;
         eligibility?: unknown;
         paymentUrl?: string | null;
         emailSent?: boolean;
       };
       if (!response.ok) {
+        const fields = fieldErrorsFromResponse(payload.fields);
+        if (Object.keys(fields).length) {
+          showValidationErrors(fields, step);
+          setSubmitError(null);
+          return;
+        }
         setSubmitError(payload.error ?? "Submission failed. Please try again.");
         return;
       }
