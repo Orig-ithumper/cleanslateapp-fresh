@@ -578,8 +578,14 @@ test("an additional felony keeps its own reduction answers", () => {
   );
   assert.equal(result.ok, true);
   if (!result.ok) return;
+  assert.equal(result.value.reduceToMisdemeanor, "yes");
+  assert.equal(result.value.reduceToInfraction, "no");
+  assert.equal(result.value.additionalCases[0]?.reduceToMisdemeanor, "no");
+  assert.equal(result.value.additionalCases[0]?.reduceToInfraction, "yes");
   assert.equal(result.value.additionalCases[0]?.offenses[0]?.reduceToMisdemeanor, "no");
   assert.equal(result.value.additionalCases[0]?.offenses[0]?.reduceToInfraction, "yes");
+  assert.equal(result.value.additionalCases[1]?.reduceToMisdemeanor, "no");
+  assert.equal(result.value.additionalCases[1]?.reduceToInfraction, "no");
   assert.equal(result.value.additionalCases[1]?.offenses[0]?.reduceToMisdemeanor, "no");
   assert.equal(result.value.additionalCases[1]?.offenses[0]?.reduceToInfraction, "no");
 });
