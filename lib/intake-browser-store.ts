@@ -47,11 +47,143 @@ export function forgetCheckoutSecrets(): void {
   checkoutSecrets.clear();
 }
 
-type StorageLike = {
+export type StorageLike = {
   length: number;
   key(index: number): string | null;
   removeItem(key: string): void;
 };
+
+export type BrowserStorage = StorageLike & {
+  getItem(key: string): string | null;
+  setItem(key: string, value: string): void;
+};
+
+export type DraftStorages = {
+  local: BrowserStorage | null;
+  session: BrowserStorage | null;
+};
+
+function accessWindowStorage(name: "localStorage" | "sessionStorage"): BrowserStorage | null {
+  try {
+    const host = globalThis as typeof globalThis & {
+      localStorage?: BrowserStorage;
+      sessionStorage?: BrowserStorage;
+    };
+    const storage = host[name];
+    if (!storage) return null;
+    return storage;
+  } catch {
+    return null;
+  }
+}
+
+/** Reads window storages without throwing in private mode or locked-down browsers. */
+export function getBrowserDraftStorages(): DraftStorages {
+  return {
+    local: accessWindowStorage("localStorage"),
+    session: accessWindowStorage("sessionStorage"),
+  };
+}
+
+function safeGetItem(storage: BrowserStorage | null, key: string): string | null {
+  if (!storage) return null;
+  try {
+    return storage.getItem(key);
+  } catch {
+    return null;
+  }
+}
+
+function safeSetItem(storage: BrowserStorage | null, key: string, value: string): boolean {
+  if (!storage) return false;
+  try {
+    storage.setItem(key, value);
+    return true;
+  } catch {
+    return false;
+  }
+}
+
+function safeRemoveItem(storage: BrowserStorage | null, key: string): void {
+  if (!storage) return;
+  try {
+    storage.removeItem(key);
+  } catch {
+    /* storage may be unavailable */
+  }
+}
+
+function packedDraftValue(raw: string, stored: ReadBrowserDraft): string {
+  return stored.rewritten ?? raw;
+}
+
+/**
+ * Loads a non-sensitive intake draft from localStorage, migrating a leftover
+ * sessionStorage draft when needed. Expired or unreadable drafts are removed
+ * from both stores. Never throws.
+ */
+export function loadPersistedIntakeDraft(
+  storages: DraftStorages,
+  now = Date.now()
+): ReadBrowserDraft | null {
+  const localRaw = safeGetItem(storages.local, INTAKE_DRAFT_KEY);
+  const sessionRaw = safeGetItem(storages.session, INTAKE_DRAFT_KEY);
+  const localDraft = localRaw ? readBrowserDraft(localRaw, now) : null;
+  const sessionDraft = sessionRaw ? readBrowserDraft(sessionRaw, now) : null;
+
+  if (localRaw && !localDraft) safeRemoveItem(storages.local, INTAKE_DRAFT_KEY);
+  if (sessionRaw && !sessionDraft) safeRemoveItem(storages.session, INTAKE_DRAFT_KEY);
+
+  const chosen = localDraft ?? sessionDraft;
+  if (!chosen) return null;
+
+  const sourceRaw = localDraft ? localRaw : sessionRaw;
+  if (!sourceRaw) return chosen;
+  const payload = packedDraftValue(sourceRaw, chosen);
+
+  const wroteLocal = safeSetItem(storages.local, INTAKE_DRAFT_KEY, payload);
+  if (wroteLocal) {
+    safeRemoveItem(storages.session, INTAKE_DRAFT_KEY);
+  } else {
+    safeSetItem(storages.session, INTAKE_DRAFT_KEY, payload);
+  }
+  return chosen;
+}
+
+/**
+ * Writes a packed draft to localStorage when possible, otherwise sessionStorage.
+ * Sensitive fields are stripped again before the write. Never throws.
+ */
+export function savePersistedIntakeDraft(packed: string, storages: DraftStorages): boolean {
+  let payload = packed;
+  try {
+    const parsed: unknown = JSON.parse(packed);
+    const record = asObject(parsed);
+    if (!record) return false;
+    if (record.v === 1) {
+      const data = asObject(record.data);
+      if (!data) return false;
+      const savedAt = typeof record.savedAt === "number" ? record.savedAt : Date.now();
+      payload = packBrowserDraft(data, savedAt);
+    } else {
+      payload = packBrowserDraft(record);
+    }
+  } catch {
+    return false;
+  }
+
+  if (safeSetItem(storages.local, INTAKE_DRAFT_KEY, payload)) {
+    safeRemoveItem(storages.session, INTAKE_DRAFT_KEY);
+    return true;
+  }
+  return safeSetItem(storages.session, INTAKE_DRAFT_KEY, payload);
+}
+
+/** Removes the intake draft from both localStorage and sessionStorage. Never throws. */
+export function clearPersistedIntakeDraft(storages: DraftStorages): void {
+  safeRemoveItem(storages.local, INTAKE_DRAFT_KEY);
+  safeRemoveItem(storages.session, INTAKE_DRAFT_KEY);
+}
 
 function asObject(value: unknown): Record<string, unknown> | null {
   if (!value || typeof value !== "object" || Array.isArray(value)) return null;
@@ -142,15 +274,24 @@ export function mergeCheckoutSecrets(
   };
 }
 
-export function clearIntakeBrowserState(storage: StorageLike): void {
+export function clearIntakeBrowserState(
+  ...storages: Array<StorageLike | null | undefined>
+): void {
   try {
-    const keys: string[] = [];
-    for (let index = 0; index < storage.length; index += 1) {
-      const key = storage.key(index);
-      if (!key) continue;
-      if (key === INTAKE_DRAFT_KEY || key.startsWith(CHECKOUT_INTAKE_PREFIX)) keys.push(key);
+    for (const storage of storages) {
+      if (!storage) continue;
+      try {
+        const keys: string[] = [];
+        for (let index = 0; index < storage.length; index += 1) {
+          const key = storage.key(index);
+          if (!key) continue;
+          if (key === INTAKE_DRAFT_KEY || key.startsWith(CHECKOUT_INTAKE_PREFIX)) keys.push(key);
+        }
+        for (const key of keys) storage.removeItem(key);
+      } catch {
+        /* one store failing must not block the other */
+      }
     }
-    for (const key of keys) storage.removeItem(key);
   } finally {
     forgetCheckoutSecrets();
   }

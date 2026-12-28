@@ -58,9 +58,13 @@ import {
 } from "../lib/intake-options";
 import {
   FORM_RESUME_KEY,
+  clearIntakeBrowserState,
+  clearPersistedIntakeDraft,
+  getBrowserDraftStorages,
+  loadPersistedIntakeDraft,
   packBrowserDraft,
-  readBrowserDraft,
   recallCheckoutSecrets,
+  savePersistedIntakeDraft,
 } from "../lib/intake-browser-store";
 import {
   STEP_FIELD_KEYS,
@@ -68,7 +72,6 @@ import {
   fieldErrorsFromResponse,
   firstStepWithErrors,
   validateIntake,
-  INTAKE_DRAFT_KEY,
   type FieldErrors,
   type YesNo,
 } from "../lib/intake-validation";
@@ -85,8 +88,6 @@ import {
 
 const controlClass =
   "w-full min-w-0 rounded-md border border-gray-300 px-3 py-2 text-base";
-
-const DRAFT_KEY = INTAKE_DRAFT_KEY;
 
 type StoredFile = { pathname: string; name: string };
 
@@ -199,14 +200,8 @@ function asText(value: unknown, max: number): string {
 
 function readDraft(): DraftSnapshot | null {
   try {
-    const raw = sessionStorage.getItem(DRAFT_KEY);
-    if (!raw) return null;
-    const stored = readBrowserDraft(raw);
-    if (!stored) {
-      sessionStorage.removeItem(DRAFT_KEY);
-      return null;
-    }
-    if (stored.rewritten) sessionStorage.setItem(DRAFT_KEY, stored.rewritten);
+    const stored = loadPersistedIntakeDraft(getBrowserDraftStorages());
+    if (!stored) return null;
     const data = stored.data as Partial<DraftSnapshot>;
     const step =
       typeof data.step === "number" && data.step >= 0 && data.step <= LAST_INTAKE_STEP
@@ -298,6 +293,28 @@ function readStoredFile(value: unknown): StoredFile | null {
   const file = value as Partial<StoredFile>;
   if (typeof file.pathname !== "string" || typeof file.name !== "string") return null;
   return { pathname: file.pathname.slice(0, 300), name: file.name.slice(0, 180) };
+}
+
+function valueHasProgress(value: unknown, key = ""): boolean {
+  if (value == null) return false;
+  if (typeof value === "boolean") return value;
+  if (typeof value === "number") return value > 0;
+  if (typeof value === "string") {
+    if ((key === "mailingState" || key === "serverState") && value === "CA") return false;
+    return value.trim() !== "";
+  }
+  if (Array.isArray(value)) return value.some((item) => valueHasProgress(item));
+  if (typeof value === "object") {
+    return Object.entries(value as Record<string, unknown>).some(([nestedKey, nested]) => {
+      if (nestedKey === "id") return false;
+      return valueHasProgress(nested, nestedKey);
+    });
+  }
+  return false;
+}
+
+function draftHasProgress(snapshot: Omit<DraftSnapshot, "ssn4" | "signature"> | DraftSnapshot): boolean {
+  return valueHasProgress(snapshot);
 }
 
 function uploadFailureMessage(err: unknown): string {
@@ -484,9 +501,12 @@ export default function DynamicIntakeForm({
   });
   const [dragKind, setDragKind] = useState<UploadKind | null>(null);
   const [draftReady, setDraftReady] = useState(false);
+  const [draftRestored, setDraftRestored] = useState(false);
   const [reenterSensitive, setReenterSensitive] = useState(false);
   const [submitting, setSubmitting] = useState(false);
   const [submitError, setSubmitError] = useState<string | null>(null);
+  const persistDraftRef = useRef(true);
+  const packedDraftRef = useRef<string | null>(null);
 
   const showRecord = selectedState === CALIFORNIA.name;
   const percent = Math.round((step / LAST_INTAKE_STEP) * 100);
@@ -515,6 +535,68 @@ export default function DynamicIntakeForm({
     if (ssnFull) setSsnFull("");
   }
 
+  function startOver() {
+    persistDraftRef.current = false;
+    packedDraftRef.current = null;
+    try {
+      const storages = getBrowserDraftStorages();
+      clearPersistedIntakeDraft(storages);
+      clearIntakeBrowserState(storages.local, storages.session);
+    } catch {
+      /* the form still resets even if storage cannot be cleared */
+    }
+    submissionId.current = null;
+    courtDocsRef.current = [];
+    governmentIdRef.current = null;
+    dd214Ref.current = null;
+    setStep(0);
+    setErrors({});
+    setServiceType("");
+    setSelectedState("");
+    setFullName("");
+    setPhone("");
+    setEmail("");
+    setContactMethod("");
+    setDob("");
+    setSsn4("");
+    setSsnFull("");
+    setRecordType("");
+    setCaseNumber("");
+    setCountyResidence("");
+    setCountyFiling("");
+    setCountyConviction("");
+    setYear("");
+    setCaseDescription("");
+    setProbationCompleted("");
+    setOutstandingFines("");
+    setCurrentlyOnProbation("");
+    setMultipleCases("");
+    setAdditionalCases([]);
+    setPacket(emptyPacket());
+    setCourtDocs([]);
+    setGovernmentId(null);
+    setVeteran("");
+    setDd214(null);
+    setUploadError(null);
+    setReferralSource("");
+    setAgreedToTerms(false);
+    setAcknowledged(false);
+    setSignature(null);
+    setServerSignature(null);
+    setFlags({
+      warrants: false,
+      pending: false,
+      priorExpungements: false,
+      federal: false,
+      sexOffense: false,
+      violentOffense: false,
+    });
+    setDraftRestored(false);
+    setReenterSensitive(false);
+    setSubmitError(null);
+    persistDraftRef.current = true;
+  }
+
   useEffect(() => {
     setSignDate(
       new Date().toLocaleDateString("en-US", {
@@ -524,13 +606,18 @@ export default function DynamicIntakeForm({
       })
     );
     const stored = readDraft();
+    const restoreDraft = stored && draftHasProgress(stored) ? stored : null;
+    if (stored && !restoreDraft) {
+      clearPersistedIntakeDraft(getBrowserDraftStorages());
+    }
     const held = recallCheckoutSecrets(FORM_RESUME_KEY);
     const resumedSsn = held?.ssn4 ?? "";
     const resumedSsnFull = formatSsnInput(held?.ssnFull ?? "");
     const resumedSignature = held?.signature || null;
     const resumedServerSignature = held?.serverSignature || null;
     const highlightGaps = new URLSearchParams(window.location.search).get("fix") === "1";
-    if (stored) {
+    if (restoreDraft) {
+      const stored = restoreDraft;
       if (!highlightGaps && stored.step !== undefined) setStep(stored.step);
       setServiceType(stored.serviceType);
       setSelectedState(stored.selectedState);
@@ -565,6 +652,7 @@ export default function DynamicIntakeForm({
       setServerSignature(resumedServerSignature);
       setFlags(stored.flags);
       if (stored.submissionId) submissionId.current = stored.submissionId;
+      setDraftRestored(true);
       if (!(held && (held.ssn4 || held.ssnFull || held.signature || held.serverSignature))) {
         setReenterSensitive(true);
       }
@@ -651,7 +739,15 @@ export default function DynamicIntakeForm({
       flags,
       submissionId: submissionId.current,
     };
-    sessionStorage.setItem(DRAFT_KEY, packBrowserDraft(snapshot));
+    if (!persistDraftRef.current) return;
+    if (!draftHasProgress(snapshot)) {
+      packedDraftRef.current = null;
+      clearPersistedIntakeDraft(getBrowserDraftStorages());
+      return;
+    }
+    const packed = packBrowserDraft(snapshot);
+    packedDraftRef.current = packed;
+    savePersistedIntakeDraft(packed, getBrowserDraftStorages());
   }, [
     draftReady,
     step,
@@ -684,6 +780,22 @@ export default function DynamicIntakeForm({
     acknowledged,
     flags,
   ]);
+
+  useEffect(() => {
+    function flushDraft() {
+      if (!persistDraftRef.current || !packedDraftRef.current) return;
+      savePersistedIntakeDraft(packedDraftRef.current, getBrowserDraftStorages());
+    }
+    function onVisibilityChange() {
+      if (document.visibilityState === "hidden") flushDraft();
+    }
+    window.addEventListener("pagehide", flushDraft);
+    document.addEventListener("visibilitychange", onVisibilityChange);
+    return () => {
+      window.removeEventListener("pagehide", flushDraft);
+      document.removeEventListener("visibilitychange", onVisibilityChange);
+    };
+  }, []);
 
   useEffect(() => {
     courtDocsRef.current = courtDocs;
@@ -877,8 +989,12 @@ export default function DynamicIntakeForm({
           emailSent: payload.emailSent === true,
         })
       );
+      persistDraftRef.current = false;
+      packedDraftRef.current = null;
       try {
-        sessionStorage.removeItem(DRAFT_KEY);
+        const storages = getBrowserDraftStorages();
+        clearPersistedIntakeDraft(storages);
+        clearIntakeBrowserState(storages.local, storages.session);
       } catch {
         /* keep going even if the draft cannot be cleared */
       }
@@ -1042,6 +1158,18 @@ export default function DynamicIntakeForm({
           record-relief paperwork.
         </p>
         <LegalDisclosure variant="banner" className="mb-6" />
+        {draftRestored ? (
+          <div className="mb-4 flex flex-wrap items-center justify-between gap-2 rounded-md border border-gray-200 bg-gray-50 px-3 py-2 text-sm text-gray-700">
+            <p>Saved progress was restored on this device.</p>
+            <button
+              type="button"
+              onClick={startOver}
+              className="shrink-0 text-sm font-medium text-indigo-800 underline"
+            >
+              Clear saved draft / Start over
+            </button>
+          </div>
+        ) : null}
         {reenterSensitive ? (
           <p
             role="status"

@@ -6,7 +6,19 @@ import { clearIntakeBrowserState, forgetCheckoutSecrets } from "../../lib/intake
 export default function ClearIntakeDraft() {
   useEffect(() => {
     try {
-      clearIntakeBrowserState(window.sessionStorage);
+      let local: Storage | null = null;
+      let session: Storage | null = null;
+      try {
+        local = window.localStorage;
+      } catch {
+        local = null;
+      }
+      try {
+        session = window.sessionStorage;
+      } catch {
+        session = null;
+      }
+      clearIntakeBrowserState(local, session);
     } catch {
       forgetCheckoutSecrets();
     }
