@@ -71,7 +71,7 @@ test("Likely not eligible maps to Ineligible and never offers payment", () => {
   assert.match(clientEligibilityView(pending).summary, /pending case/i);
 });
 
-test("a conflicting dismissal choice is an attorney referral and never offers payment", () => {
+test("a conflicting dismissal choice needs confirmation and never offers payment", () => {
   const prisonOnMisdemeanor = screenEligibility({
     recordType: "Misdemeanor",
     serviceType: "Expungement",
@@ -84,13 +84,32 @@ test("a conflicting dismissal choice is an attorney referral and never offers pa
     reliefStatute: "1203.42",
     reliefBasis: "",
   });
-  assert.notEqual(prisonOnMisdemeanor.status, "Likely eligible");
-  assert.equal(clientOutcome(prisonOnMisdemeanor), "Attorney referral");
+  assert.equal(prisonOnMisdemeanor.status, "Needs manual review");
+  assert.equal(clientOutcome(prisonOnMisdemeanor), "Needs confirmation");
   assert.equal(clientQualifiesForPayment(prisonOnMisdemeanor), false);
   const view = clientEligibilityView(prisonOnMisdemeanor);
-  assert.equal(view.outcome, "Attorney referral");
+  assert.equal(view.outcome, "Needs confirmation");
   assert.equal(view.qualifiesForPayment, false);
-  assert.match(view.headline, /Attorney referral/);
+  assert.match(view.headline, /confirm one detail/i);
+  assert.match(view.summary, /saved your intake/i);
+  assert.match(view.summary, /email or phone/i);
+  assert.doesNotMatch(view.headline, /Attorney referral/);
+
+  const felonyPrison = screenEligibility({
+    recordType: "Felony",
+    serviceType: "Expungement",
+    probationCompleted: "no",
+    outstandingFines: "no",
+    currentlyOnProbation: "no",
+    multipleCases: "no",
+    additionalCases: [],
+    flags: NO_FLAGS,
+    reliefStatute: "1203.42",
+    reliefBasis: "",
+  });
+  assert.equal(felonyPrison.status, "Needs attorney review");
+  assert.equal(clientOutcome(felonyPrison), "Attorney referral");
+  assert.equal(clientQualifiesForPayment(felonyPrison), false);
 
   const matched = screenEligibility({
     recordType: "Misdemeanor",

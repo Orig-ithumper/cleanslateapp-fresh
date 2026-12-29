@@ -118,7 +118,8 @@ test("misdemeanor intake that chose 1203.42 does not send a payment-link email",
     interestsOfJusticeExplanation: "Finished the sentence and asking the court to dismiss.",
   });
   const screening = screenEligibility(value);
-  assert.notEqual(screening.status, "Likely eligible");
+  assert.equal(screening.status, "Needs manual review");
+  assert.equal(screening.reliefAnswerConflict, true);
   assert.equal(screening.pathway, "PC 1203.42 / CR-180 (attorney review)");
   let calls = 0;
   const result = await offerPaymentIfQualified({

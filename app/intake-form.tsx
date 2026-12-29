@@ -85,6 +85,11 @@ import {
   uploadUrlIsPublic,
   type UploadKind,
 } from "../lib/uploads";
+import {
+  reliefAnswerConflicts,
+  type ReliefAnswerConflict,
+  type ReliefConflictFix,
+} from "../lib/relief-conflict";
 
 const controlClass =
   "w-full min-w-0 rounded-md border border-gray-300 px-3 py-2 text-base";
@@ -505,6 +510,8 @@ export default function DynamicIntakeForm({
   const [reenterSensitive, setReenterSensitive] = useState(false);
   const [submitting, setSubmitting] = useState(false);
   const [submitError, setSubmitError] = useState<string | null>(null);
+  const [conflictAcknowledged, setConflictAcknowledged] = useState(false);
+  const [holdForConflict, setHoldForConflict] = useState(false);
   const persistDraftRef = useRef(true);
   const packedDraftRef = useRef<string | null>(null);
 
@@ -516,6 +523,16 @@ export default function DynamicIntakeForm({
     countyConviction,
     additionalCases: multipleCases === "yes" ? additionalCases : [],
   });
+  const reliefConflicts = reliefAnswerConflicts({
+    recordType,
+    serviceType,
+    probationCompleted,
+    currentlyOnProbation,
+    reliefStatute: packet.reliefStatute,
+    reliefBasis: packet.reliefBasis,
+    additionalCases: multipleCases === "yes" ? additionalCases : [],
+  });
+  const conflictKey = reliefConflicts.map((item) => item.message).join("|");
 
   function rememberFullSsn(formatted: string) {
     setSsnFull(formatted);
@@ -935,16 +952,38 @@ export default function DynamicIntakeForm({
     return false;
   }
 
+  function jumpToConflictFix(fix: ReliefConflictFix) {
+    setHoldForConflict(false);
+    if (fix === "recordType") {
+      setStep(1);
+      window.setTimeout(() => document.getElementById("record-type")?.focus(), 0);
+      return;
+    }
+    setStep(2);
+    const target =
+      fix === "probationCompleted"
+        ? "probationCompleted"
+        : fix === "additionalCases"
+          ? "additionalCases"
+          : "relief-choice";
+    window.setTimeout(() => document.getElementById(target)?.focus(), 0);
+  }
+
   function goNext() {
     if (uploading > 0) {
       setUploadError("Please wait for the upload to finish.");
       return;
     }
     if (!validateStep(step)) return;
+    if (step === 2 && reliefConflicts.length > 0 && !conflictAcknowledged) {
+      setHoldForConflict(true);
+      return;
+    }
+    setHoldForConflict(false);
     setStep((current) => Math.min(current + 1, LAST_INTAKE_STEP));
   }
 
-  async function finish() {
+  async function finish(allowConflict = false) {
     if (uploading > 0) {
       setUploadError("Please wait for the upload to finish.");
       return;
@@ -952,6 +991,10 @@ export default function DynamicIntakeForm({
     const result = validateIntake(buildDraft(null));
     if (!result.ok) {
       showValidationErrors(result.errors, step);
+      return;
+    }
+    if (reliefConflicts.length > 0 && !conflictAcknowledged && !allowConflict) {
+      setHoldForConflict(true);
       return;
     }
     setSubmitting(true);
@@ -1011,6 +1054,11 @@ export default function DynamicIntakeForm({
     if (step < LAST_INTAKE_STEP) goNext();
     else void finish();
   }
+
+  useEffect(() => {
+    setConflictAcknowledged(false);
+    setHoldForConflict(false);
+  }, [conflictKey, recordType, probationCompleted, currentlyOnProbation, packet.reliefStatute]);
 
   function enqueueUpload(work: () => Promise<void>): Promise<void> {
     const run = uploadChain.current.then(work, work);
@@ -1627,6 +1675,20 @@ export default function DynamicIntakeForm({
                   inputBorder={inputBorder}
                   serviceType={serviceType}
                 />
+                {reliefConflicts.length > 0 ? (
+                  <ReliefConflictWarning
+                    conflicts={reliefConflicts}
+                    hold={holdForConflict}
+                    onFix={jumpToConflictFix}
+                    onContinue={() => {
+                      if (!validateStep(step)) return;
+                      setConflictAcknowledged(true);
+                      setHoldForConflict(false);
+                      setStep((current) => Math.min(current + 1, LAST_INTAKE_STEP));
+                    }}
+                    continueLabel="I checked this, continue"
+                  />
+                ) : null}
                 {multipleCases === "yes" && (
                   <div id="additionalCases">
                     <div className="mb-3 flex flex-wrap items-center justify-between gap-2">
@@ -2077,6 +2139,22 @@ export default function DynamicIntakeForm({
             )}
           </div>
 
+          {step === LAST_INTAKE_STEP && reliefConflicts.length > 0 ? (
+            <div className="mt-6">
+              <ReliefConflictWarning
+                conflicts={reliefConflicts}
+                hold={holdForConflict}
+                onFix={jumpToConflictFix}
+                onContinue={() => {
+                  setConflictAcknowledged(true);
+                  setHoldForConflict(false);
+                  void finish(true);
+                }}
+                continueLabel="Submit anyway"
+              />
+            </div>
+          ) : null}
+
           <div className="mt-8 flex items-center justify-between gap-3 border-t border-gray-100 pt-5">
             {step > 0 ? (
               <button
@@ -2110,6 +2188,56 @@ export default function DynamicIntakeForm({
         </form>
       </div>
     </main>
+  );
+}
+
+function ReliefConflictWarning({
+  conflicts,
+  hold,
+  onFix,
+  onContinue,
+  continueLabel,
+}: {
+  conflicts: ReliefAnswerConflict[];
+  hold: boolean;
+  onFix: (fix: ReliefConflictFix) => void;
+  onContinue: () => void;
+  continueLabel: string;
+}) {
+  const firstFix = conflicts[0]?.fix ?? "reliefStatute";
+  return (
+    <div
+      id="relief-conflict-warning"
+      role="alert"
+      className="rounded-xl border border-amber-300 bg-amber-50 px-4 py-4 text-sm text-amber-950"
+    >
+      <p className="font-semibold">Please check one answer before you continue</p>
+      <ul className="mt-2 list-disc space-y-1 pl-5">
+        {conflicts.map((conflict) => (
+          <li key={conflict.message}>{conflict.message}</li>
+        ))}
+      </ul>
+      <p className="mt-3">
+        The easiest fix is to go back and correct the answer that does not match.
+        {hold ? " You can still continue if you are sure these answers are right." : ""}
+      </p>
+      <div className="mt-4 flex flex-col gap-2 sm:flex-row">
+        <button
+          type="button"
+          onClick={() => onFix(firstFix)}
+          className="min-h-11 rounded-xl bg-indigo-800 px-4 py-2.5 text-sm font-semibold text-white"
+        >
+          Go back and fix this
+        </button>
+        <button
+          type="button"
+          onClick={onContinue}
+          className="min-h-11 rounded-xl border-2 border-indigo-800 px-4 py-2.5 text-sm font-semibold text-indigo-800"
+        >
+          {continueLabel}
+        </button>
+      </div>
+    </div>
   );
 }
 

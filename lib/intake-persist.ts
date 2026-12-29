@@ -229,7 +229,9 @@ function pageBlocks(
           ? "The client was told they appear likely eligible and may receive a personal payment link."
           : view.outcome === "Ineligible"
             ? "The client was told they do not currently appear eligible. No payment link was sent."
-            : "The client was given an attorney referral. No payment link was sent.",
+            : view.outcome === "Needs confirmation"
+              ? "The client was told we need to confirm one detail. No payment link was sent."
+              : "The client was given an attorney referral. No payment link was sent.",
     },
   ];
   if (!screening) return [...outcomeBlocks, ...body];
@@ -267,7 +269,9 @@ async function staffColumnsForCreate(
     );
     const schema = notionSchemaProperties(source);
     return {
-      ...(screening ? screeningNotionProperties(schema, screening) : {}),
+      ...(screening
+        ? screeningNotionProperties(schema, screening, clientEligibilityView(screening).outcome)
+        : {}),
       ...checkboxIfPresent(schema, VETERAN_DISCOUNT_PROPERTY, veteranRequested),
     };
   } catch (err) {
