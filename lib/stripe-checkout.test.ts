@@ -4,6 +4,7 @@ import { serviceFeeCents } from "./catalog.ts";
 import {
   chargedAmountCents,
   checkoutPaymentIsSettled,
+  taxAmountCents,
   validateCheckoutPayment,
 } from "./stripe-checkout.ts";
 
@@ -31,6 +32,7 @@ test("full-price checkout is accepted", () => {
     assert.equal(result.chargedCents, 19900);
     assert.equal(result.subtotalCents, 19900);
     assert.equal(result.discountCents, 0);
+    assert.equal(result.taxCents, 0);
   }
 });
 
@@ -142,6 +144,87 @@ test("no_payment_required with a leftover charge is rejected", () => {
     session({
       payment_status: "no_payment_required",
       amount_total: 19900,
+    }),
+    19900
+  );
+  assert.equal(result.ok, false);
+  if (!result.ok) assert.equal(result.kind, "mismatch");
+});
+
+test("exclusive California sales tax is added on top of the catalog fee", () => {
+  const result = validateCheckoutPayment(
+    session({
+      amount_total: 21641,
+      total_details: { amount_discount: 0, amount_shipping: 0, amount_tax: 1741 },
+    }),
+    19900
+  );
+  assert.equal(result.ok, true);
+  if (result.ok) {
+    assert.equal(result.subtotalCents, 19900);
+    assert.equal(result.discountCents, 0);
+    assert.equal(result.taxCents, 1741);
+    assert.equal(result.chargedCents, 21641);
+  }
+  assert.equal(
+    taxAmountCents({ total_details: { amount_tax: 1741 } }),
+    1741
+  );
+  assert.equal(chargedAmountCents({ amount_total: 21641 }), 21641);
+});
+
+test("exclusive tax still applies after a partial promotion-code discount", () => {
+  const result = validateCheckoutPayment(
+    session({
+      amount_total: 16204,
+      total_details: { amount_discount: 5000, amount_shipping: 0, amount_tax: 1304 },
+    }),
+    19900
+  );
+  assert.equal(result.ok, true);
+  if (result.ok) {
+    assert.equal(result.chargedCents, 16204);
+    assert.equal(result.discountCents, 5000);
+    assert.equal(result.taxCents, 1304);
+  }
+});
+
+test("100% off promo code with automatic tax still settles at $0.00", () => {
+  const result = validateCheckoutPayment(
+    session({
+      payment_status: "no_payment_required",
+      amount_total: 0,
+      total_details: { amount_discount: 19900, amount_shipping: 0, amount_tax: 0 },
+    }),
+    19900
+  );
+  assert.equal(result.ok, true);
+  if (result.ok) {
+    assert.equal(result.chargedCents, 0);
+    assert.equal(result.discountCents, 19900);
+    assert.equal(result.taxCents, 0);
+  }
+  assert.equal(chargedAmountCents({ amount_total: 0 }), 0);
+  assert.equal(taxAmountCents({ total_details: { amount_tax: 0 } }), 0);
+});
+
+test("tax that does not explain the charged total is rejected", () => {
+  const result = validateCheckoutPayment(
+    session({
+      amount_total: 19900,
+      total_details: { amount_discount: 0, amount_shipping: 0, amount_tax: 1741 },
+    }),
+    19900
+  );
+  assert.equal(result.ok, false);
+  if (!result.ok) assert.equal(result.kind, "mismatch");
+});
+
+test("shipping on a service-fee checkout is still rejected", () => {
+  const result = validateCheckoutPayment(
+    session({
+      amount_total: 20400,
+      total_details: { amount_discount: 0, amount_shipping: 500, amount_tax: 0 },
     }),
     19900
   );

@@ -8,6 +8,7 @@ export type PaymentLinkEmailData = {
   estimatedCourtFilingFee: string;
   paymentUrl: string;
   siteUrl: string;
+  salesTaxNote?: string | null;
 };
 
 function escapeHtml(value: string): string {
@@ -29,6 +30,7 @@ export function paymentLinkEmail(data: PaymentLinkEmailData): string {
   const estimatedCourtFilingFee = escapeHtml(
     data.estimatedCourtFilingFee || "Not provided"
   );
+  const salesTaxNote = data.salesTaxNote ? escapeHtml(data.salesTaxNote) : "";
   const paymentUrl = escapeHtml(data.paymentUrl);
   const siteUrl = escapeHtml(data.siteUrl);
 
@@ -99,6 +101,7 @@ export function paymentLinkEmail(data: PaymentLinkEmailData): string {
                   <div>County: ${county}</div>
                   <div>Case number: ${caseNumber}</div>
                   <div>Service fee: <strong>${serviceFee}</strong></div>
+                  ${salesTaxNote ? `<div>${salesTaxNote}</div>` : ""}
                 </td>
               </tr>
             </table>

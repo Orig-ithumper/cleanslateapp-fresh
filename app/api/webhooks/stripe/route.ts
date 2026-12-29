@@ -3,7 +3,10 @@ import Stripe from "stripe";
 import { Client } from "@notionhq/client";
 import { serviceFeeCents } from "../../../../lib/catalog";
 import { errorSummary } from "../../../../lib/error-summary";
-import { savedIntakeFromNotionPage } from "../../../../lib/notion-intake";
+import {
+  optionalCheckoutAmountProperties,
+  savedIntakeFromNotionPage,
+} from "../../../../lib/notion-intake";
 import { paymentStatusIsSettled } from "../../../../lib/payment-status";
 import { sendSettlementConfirmation } from "../../../../lib/payment-settlement";
 import {
@@ -82,7 +85,7 @@ export async function POST(req: NextRequest) {
       : validateCheckoutPayment(session, expected);
   if (!validation.ok) {
     console.error(
-      `[stripe-webhook] Amount mismatch for session ${session.id}: expected ${expected} ${serviceType}, received subtotal=${session.amount_subtotal} total=${session.amount_total} discount=${session.total_details?.amount_discount} ${session.currency} (${validation.message})`
+      `[stripe-webhook] Amount mismatch for session ${session.id}: expected ${expected} ${serviceType}, received subtotal=${session.amount_subtotal} total=${session.amount_total} discount=${session.total_details?.amount_discount} tax=${session.total_details?.amount_tax} ${session.currency} (${validation.message})`
     );
     return json({ error: "Payment amount did not match the service fee" }, 500);
   }
@@ -102,12 +105,31 @@ export async function POST(req: NextRequest) {
     const alreadySettled = paymentStatusIsSettled(summary.paymentStatus);
 
     if (!alreadySettled) {
-      await notion.pages.update({
-        page_id: recordId,
-        properties: {
-          "Payment Status": { select: { name: "Paid" } },
-        },
+      const amountProperties = optionalCheckoutAmountProperties(existing, {
+        taxCents: validation.taxCents,
+        chargedCents: chargedAmountCents(session),
       });
+      try {
+        await notion.pages.update({
+          page_id: recordId,
+          properties: {
+            "Payment Status": { select: { name: "Paid" } },
+            ...amountProperties,
+          },
+        });
+      } catch (err) {
+        if (Object.keys(amountProperties).length === 0) throw err;
+        console.error(
+          "[stripe-webhook] Optional tax or amount columns were rejected; marking Paid only",
+          errorSummary(err)
+        );
+        await notion.pages.update({
+          page_id: recordId,
+          properties: {
+            "Payment Status": { select: { name: "Paid" } },
+          },
+        });
+      }
     }
 
     if (!summary.email) {

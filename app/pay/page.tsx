@@ -4,7 +4,7 @@ import { Suspense, useEffect, useState } from "react";
 import Link from "next/link";
 import { useSearchParams } from "next/navigation";
 import LegalDisclosure from "../components/legal-disclosure";
-import { CALIFORNIA, VETERAN_REFUND_NOTE } from "../../lib/catalog";
+import { CALIFORNIA, CALIFORNIA_SALES_TAX_NOTE, VETERAN_REFUND_NOTE } from "../../lib/catalog";
 
 type PaySummary = {
   paid?: boolean;
@@ -16,6 +16,7 @@ type PaySummary = {
   filingFee?: number;
   county?: string;
   caseNumber?: string;
+  automaticTax?: boolean;
   error?: string;
 };
 
@@ -123,7 +124,14 @@ function PayPageInner() {
           <dt className="text-gray-600">Case number</dt>
           <dd className="mb-3 text-gray-900 sm:mb-0">{summary.caseNumber || "Not provided"}</dd>
           <dt className="text-gray-600">Service fee</dt>
-          <dd className="mb-3 font-semibold text-gray-900 sm:mb-0">${fee.toFixed(2)}</dd>
+          <dd className="mb-3 font-semibold text-gray-900 sm:mb-0">
+            ${fee.toFixed(2)}
+            {summary.automaticTax ? (
+              <span className="mt-1 block text-sm font-normal text-gray-600">
+                {CALIFORNIA_SALES_TAX_NOTE}
+              </span>
+            ) : null}
+          </dd>
           <dt className="text-gray-600">Estimated court filing fee</dt>
           <dd className="text-gray-900">
             ${(summary.filingFee ?? CALIFORNIA.estimatedCourtFilingFee).toFixed(2)} (not collected here)
