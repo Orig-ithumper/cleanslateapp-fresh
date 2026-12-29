@@ -71,6 +71,44 @@ test("Likely not eligible maps to Ineligible and never offers payment", () => {
   assert.match(clientEligibilityView(pending).summary, /pending case/i);
 });
 
+test("a conflicting dismissal choice is an attorney referral and never offers payment", () => {
+  const prisonOnMisdemeanor = screenEligibility({
+    recordType: "Misdemeanor",
+    serviceType: "Expungement",
+    probationCompleted: "yes",
+    outstandingFines: "no",
+    currentlyOnProbation: "no",
+    multipleCases: "no",
+    additionalCases: [],
+    flags: NO_FLAGS,
+    reliefStatute: "1203.42",
+    reliefBasis: "",
+  });
+  assert.notEqual(prisonOnMisdemeanor.status, "Likely eligible");
+  assert.equal(clientOutcome(prisonOnMisdemeanor), "Attorney referral");
+  assert.equal(clientQualifiesForPayment(prisonOnMisdemeanor), false);
+  const view = clientEligibilityView(prisonOnMisdemeanor);
+  assert.equal(view.outcome, "Attorney referral");
+  assert.equal(view.qualifiesForPayment, false);
+  assert.match(view.headline, /Attorney referral/);
+
+  const matched = screenEligibility({
+    recordType: "Misdemeanor",
+    serviceType: "Expungement",
+    probationCompleted: "yes",
+    outstandingFines: "no",
+    currentlyOnProbation: "no",
+    multipleCases: "no",
+    additionalCases: [],
+    flags: NO_FLAGS,
+    reliefStatute: "1203.4",
+    reliefBasis: "fulfilled",
+  });
+  assert.equal(matched.status, "Likely eligible");
+  assert.equal(clientOutcome(matched), "Qualified");
+  assert.equal(clientQualifiesForPayment(matched), true);
+});
+
 test("review and flagged screens map to Attorney referral and never offer payment", () => {
   const felony = screenEligibility({
     recordType: "Felony",
