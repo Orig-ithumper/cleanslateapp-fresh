@@ -330,6 +330,147 @@ test("juvenile, blank, and unfinished probation answers are manual", () => {
   assert.equal(supervisionBlank.pathway, PATHWAYS.dismissalReview);
 });
 
+test("chosen dismissal that matches completed-probation 1203.4 stays auto-routed", () => {
+  const matched = screen({
+    reliefStatute: "1203.4",
+    reliefBasis: "fulfilled",
+  });
+  assert.equal(matched.status, "Likely eligible");
+  assert.equal(matched.pathway, PATHWAYS.dismissalAuto);
+  assert.equal(matched.needsAttorneyReview, false);
+
+  const early = screen({
+    reliefStatute: "1203.4",
+    reliefBasis: "discharged_early",
+  });
+  assert.equal(early.status, "Likely eligible");
+  assert.equal(early.pathway, PATHWAYS.dismissalAuto);
+  assert.equal(early.needsAttorneyReview, false);
+
+  const infraction = screen({
+    recordType: "Infraction",
+    probationCompleted: "no",
+    currentlyOnProbation: "no",
+    reliefStatute: "1203.4a",
+    reliefBasis: "honest_life",
+  });
+  assert.equal(infraction.status, "Likely eligible");
+  assert.equal(infraction.pathway, PATHWAYS.infractionAuto);
+  assert.equal(infraction.needsAttorneyReview, false);
+});
+
+test("misdemeanor with completed probation and a 1203.42 choice is not payable", () => {
+  const result = screen({
+    reliefStatute: "1203.42",
+    reliefBasis: "",
+  });
+  assert.notEqual(result.status, "Likely eligible");
+  assert.equal(result.status, "Needs attorney review");
+  assert.equal(result.pathway, PATHWAYS.statePrisonReview);
+  assert.equal(result.needsAttorneyReview, true);
+  assert.match(result.reasons.join(" "), /1203\.42/);
+  assert.match(result.reasons.join(" "), /state prison/i);
+  assert.match(result.reasons.join(" "), /misdemeanor/i);
+  assert.match(result.reasons.join(" "), /probation was completed/i);
+});
+
+test("felony with a 1203.42 choice stays in attorney review on a 1203.42 pathway", () => {
+  const completedProbation = screen({
+    recordType: "Felony",
+    probationCompleted: "yes",
+    currentlyOnProbation: "no",
+    reliefStatute: "1203.42",
+    reliefBasis: "",
+  });
+  assert.equal(completedProbation.status, "Needs attorney review");
+  assert.equal(completedProbation.pathway, PATHWAYS.statePrisonReview);
+  assert.equal(completedProbation.needsAttorneyReview, true);
+  assert.match(completedProbation.reasons.join(" "), /1203\.42/);
+  assert.doesNotMatch(completedProbation.pathway, /1203\.4 \//);
+
+  const prisonWithoutProbation = screen({
+    recordType: "Felony",
+    probationCompleted: "no",
+    currentlyOnProbation: "no",
+    reliefStatute: "1203.42",
+    reliefBasis: "",
+  });
+  assert.equal(prisonWithoutProbation.status, "Needs attorney review");
+  assert.equal(prisonWithoutProbation.pathway, PATHWAYS.statePrisonReview);
+  assert.match(prisonWithoutProbation.reasons.join(" "), /1203\.42/);
+});
+
+test("a 1203.41 jail-sentence choice that conflicts with the other answers is not payable", () => {
+  const misdemeanorJail = screen({
+    reliefStatute: "1203.41",
+    reliefBasis: "two_years_county",
+  });
+  assert.notEqual(misdemeanorJail.status, "Likely eligible");
+  assert.equal(misdemeanorJail.status, "Needs attorney review");
+  assert.equal(misdemeanorJail.pathway, PATHWAYS.countyJailReview);
+  assert.equal(misdemeanorJail.needsAttorneyReview, true);
+  assert.match(misdemeanorJail.reasons.join(" "), /1203\.41/);
+  assert.match(misdemeanorJail.reasons.join(" "), /county jail/i);
+
+  const prisonThenCounty = screen({
+    recordType: "Felony",
+    reliefStatute: "1203.41",
+    reliefBasis: "two_years_prison",
+  });
+  assert.equal(prisonThenCounty.status, "Needs attorney review");
+  assert.equal(prisonThenCounty.pathway, PATHWAYS.countyJailReview);
+  assert.match(prisonThenCounty.reasons.join(" "), /1203\.41/);
+});
+
+test("relief choice is intake-wide, and extra cases that cannot share it are flagged", () => {
+  const extraMisdemeanor = screen({
+    recordType: "Felony",
+    multipleCases: "yes",
+    additionalCases: [{ recordType: "Misdemeanor" }],
+    reliefStatute: "1203.42",
+    reliefBasis: "",
+  });
+  assert.notEqual(extraMisdemeanor.status, "Likely eligible");
+  assert.equal(extraMisdemeanor.pathway, PATHWAYS.statePrisonReview);
+  assert.equal(extraMisdemeanor.needsAttorneyReview, true);
+  assert.match(extraMisdemeanor.reasons.join(" "), /additional case/i);
+  assert.match(extraMisdemeanor.reasons.join(" "), /1203\.42/);
+
+  const matchingProbationCases = screen({
+    multipleCases: "yes",
+    additionalCases: [{ recordType: "Misdemeanor" }],
+    reliefStatute: "1203.4",
+    reliefBasis: "fulfilled",
+  });
+  assert.equal(matchingProbationCases.status, "Likely eligible");
+  assert.equal(matchingProbationCases.pathway, PATHWAYS.dismissalAuto);
+  assert.equal(matchingProbationCases.needsAttorneyReview, true);
+});
+
+test("1203.4a against completed probation, and specialized statutes, go to review", () => {
+  const noProbationStatute = screen({
+    reliefStatute: "1203.4a",
+    reliefBasis: "honest_life",
+  });
+  assert.equal(noProbationStatute.status, "Needs attorney review");
+  assert.equal(noProbationStatute.pathway, PATHWAYS.infractionReview);
+  assert.match(noProbationStatute.reasons.join(" "), /1203\.4a/);
+
+  const deferred = screen({
+    reliefStatute: "1203.43",
+    reliefBasis: "court_records",
+  });
+  assert.equal(deferred.status, "Needs attorney review");
+  assert.equal(deferred.pathway, PATHWAYS.deferredEntryReview);
+
+  const trafficking = screen({
+    reliefStatute: "1203.49",
+    reliefBasis: "",
+  });
+  assert.equal(trafficking.status, "Needs attorney review");
+  assert.equal(trafficking.pathway, PATHWAYS.traffickingReview);
+});
+
 test("empty or messy input does not throw", () => {
   const result = screenEligibility(null as unknown as ScreeningInput);
   assert.equal(result.status, "Needs manual review");
@@ -422,6 +563,44 @@ test("Notion columns are filled only when they exist and can hold the value", ()
   assert.equal(fromSource?.["Eligibility Status"] != null, true);
   assert.equal(notionSchemaProperties({}), null);
   assert.equal(notionSchemaProperties(null), null);
+
+  const prisonChoice = screen({
+    reliefStatute: "1203.42",
+    reliefBasis: "",
+  });
+  const newPathwaySelect = screeningNotionProperties(
+    {
+      "Suggested Pathway": { type: "select", select: { options: [{ name: PATHWAYS.dismissalAuto }] } },
+    },
+    prisonChoice
+  );
+  assert.deepEqual(newPathwaySelect[NOTION_ELIGIBILITY_PROPERTIES.pathway], {
+    select: { name: PATHWAYS.statePrisonReview },
+  });
+
+  const newPathwayStatusMissing = screeningNotionProperties(
+    {
+      "Suggested Pathway": {
+        type: "status",
+        status: { options: [{ name: PATHWAYS.dismissalAuto }, { name: PATHWAYS.manual }] },
+      },
+    },
+    prisonChoice
+  );
+  assert.deepEqual(newPathwayStatusMissing, {});
+
+  const newPathwayStatusPresent = screeningNotionProperties(
+    {
+      "Suggested Pathway": {
+        type: "status",
+        status: { options: [{ name: PATHWAYS.statePrisonReview }] },
+      },
+    },
+    prisonChoice
+  );
+  assert.deepEqual(newPathwayStatusPresent[NOTION_ELIGIBILITY_PROPERTIES.pathway], {
+    status: { name: PATHWAYS.statePrisonReview },
+  });
 
   const veteranOn = checkboxIfPresent(
     { "Veteran Discount Requested": { type: "checkbox", checkbox: {} } },

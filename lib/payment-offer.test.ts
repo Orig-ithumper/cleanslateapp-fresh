@@ -110,6 +110,35 @@ test("qualified intake sends a payment-link email", async () => {
   assert.match(sent[0]?.html ?? "", /not a law firm/);
 });
 
+test("misdemeanor intake that chose 1203.42 does not send a payment-link email", async () => {
+  process.env.PAYMENT_LINK_SECRET = "test-payment-link-secret";
+  const value = intake({
+    reliefStatute: "1203.42",
+    reliefBasis: "",
+    interestsOfJusticeExplanation: "Finished the sentence and asking the court to dismiss.",
+  });
+  const screening = screenEligibility(value);
+  assert.notEqual(screening.status, "Likely eligible");
+  assert.equal(screening.pathway, "PC 1203.42 / CR-180 (attorney review)");
+  let calls = 0;
+  const result = await offerPaymentIfQualified({
+    intake: value,
+    recordId: "aaaaaaaa-bbbb-4ccc-8ddd-eeeeeeeeeeee",
+    screening,
+    deps: {
+      sendEmail: async () => {
+        calls += 1;
+        return { ok: true };
+      },
+    },
+  });
+  assert.equal(result.qualifiesForPayment, false);
+  assert.equal(result.paymentUrl, null);
+  assert.equal(result.emailAttempted, false);
+  assert.equal(result.emailSent, false);
+  assert.equal(calls, 0);
+});
+
 test("attorney referral intake does not send a payment-link email", async () => {
   process.env.PAYMENT_LINK_SECRET = "test-payment-link-secret";
   const value = intake({

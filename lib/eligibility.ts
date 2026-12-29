@@ -4,9 +4,10 @@
  * intake is not flagged for review. Staff still see the full screening notes.
  *
  * Pathways follow the May 2026 routing guide, using this form's fields:
- * record type, probation answers, the service the client chose, and the
- * flags in catalog.ts. The guide was written for an older intake, so a few
- * branches are assumptions. Those are noted where they are decided.
+ * record type, probation answers, the service the client chose, the
+ * dismissal statement they picked, and the flags in catalog.ts. The guide
+ * was written for an older intake, so a few branches are assumptions.
+ * Those are noted where they are decided.
  */
 
 import { FLAG_KEYS, type FlagKey, type ServiceType } from "./catalog.ts";
@@ -38,6 +39,11 @@ export const PATHWAYS = {
   dismissalAuto: "PC 1203.4 / CR-180 (auto-route)",
   dismissalReview: "PC 1203.4 / CR-180 (attorney review)",
   infractionAuto: "PC 1203.4a / CR-180 (auto-route)",
+  infractionReview: "PC 1203.4a / CR-180 (attorney review)",
+  countyJailReview: "PC 1203.41 / CR-180 (attorney review)",
+  statePrisonReview: "PC 1203.42 / CR-180 (attorney review)",
+  deferredEntryReview: "PC 1203.43 / CR-180 (attorney review)",
+  traffickingReview: "PC 1203.49 / CR-180 (attorney review)",
   wobblerReview: "PC 17(b) + 1203.4 / CR-181 + CR-180 (attorney review)",
   arrestAuto: "PC 851.91 / CR-409 (CR-410 proposed order) (auto-route)",
   manual: "Manual review",
@@ -64,6 +70,9 @@ export type ScreeningInput = {
   multipleCases: YesNoAnswer;
   additionalCases: readonly { recordType: string }[];
   flags: Partial<Record<FlagKey, boolean>>;
+  /** Dismissal statement from the relief step. Blank keeps the older routing. */
+  reliefStatute?: string;
+  reliefBasis?: string;
 };
 
 export type ScreeningResult = {
@@ -96,6 +105,8 @@ type Normalized = {
   multipleCases: YesNoAnswer;
   additionalCases: { recordType: string }[];
   flags: Record<FlagKey, boolean>;
+  reliefStatute: string;
+  reliefBasis: string;
 };
 
 type BaseRoute = {
@@ -139,6 +150,8 @@ function normalize(input: ScreeningInput | null | undefined): Normalized {
       recordType: item && typeof item.recordType === "string" ? item.recordType.trim() : "",
     })),
     flags,
+    reliefStatute: typeof source.reliefStatute === "string" ? source.reliefStatute.trim() : "",
+    reliefBasis: typeof source.reliefBasis === "string" ? source.reliefBasis.trim() : "",
   };
 }
 
@@ -419,6 +432,234 @@ function serviceMismatchReason(input: Normalized, family: Family): string | null
   return "The service they chose does not match the pathway for this record type. An attorney should confirm which petition fits.";
 }
 
+function isConvictionRecord(recordType: string): boolean {
+  return recordType === MISDEMEANOR || recordType === FELONY || recordType === INFRACTION;
+}
+
+function raiseFloor(
+  current: EligibilityStatus | null,
+  next: EligibilityStatus
+): EligibilityStatus {
+  if (!current) return next;
+  return STATUS_RANK[next] > STATUS_RANK[current] ? next : current;
+}
+
+function statuteLabel(statute: string): string {
+  if (statute === "17(b)") return "Penal Code 17(b)";
+  if (statute === "1203.3") return "Penal Code 1203.3";
+  return `Penal Code ${statute}`;
+}
+
+function pathwayForChosenStatute(
+  statute: string,
+  autoEligible: boolean
+): SuggestedPathway | null {
+  if (statute === "1203.4") {
+    return autoEligible ? PATHWAYS.dismissalAuto : PATHWAYS.dismissalReview;
+  }
+  if (statute === "1203.4a") {
+    return autoEligible ? PATHWAYS.infractionAuto : PATHWAYS.infractionReview;
+  }
+  if (statute === "1203.41") return PATHWAYS.countyJailReview;
+  if (statute === "1203.42") return PATHWAYS.statePrisonReview;
+  if (statute === "1203.43") return PATHWAYS.deferredEntryReview;
+  if (statute === "1203.49") return PATHWAYS.traffickingReview;
+  if (statute === "17(b)") return PATHWAYS.wobblerReview;
+  return null;
+}
+
+function extraCaseFitReason(statute: string, recordType: string): string | null {
+  if (!recordType) return null;
+  if ((statute === "1203.41" || statute === "1203.42") && recordType !== FELONY) {
+    return `An additional case is a ${recordType.toLowerCase()} record. ${statuteLabel(statute)} is for a felony jail or prison sentence, so that extra case needs its own petition.`;
+  }
+  if (statute === "1203.4a" && recordType === FELONY) {
+    return "An additional case is a felony. Penal Code 1203.4a does not cover a felony, so that extra case needs attorney review.";
+  }
+  if (statute === "1203.4" && recordType === ARREST_ONLY) {
+    return "An additional case is an arrest with no conviction. Penal Code 1203.4 is a conviction dismissal, so that extra case needs a different petition.";
+  }
+  return null;
+}
+
+/**
+ * The relief step stores one dismissal statement for the intake, not one per
+ * additional case. Screening uses that choice for the primary record and then
+ * checks whether extra cases can share the same statute.
+ *
+ * A blank statute keeps the older record-type routing so unfinished drafts and
+ * services that do not ask this question stay on the same path as before.
+ */
+function reliefChoiceNotes(
+  input: Normalized,
+  currentPathway: SuggestedPathway
+): {
+  pathway: SuggestedPathway;
+  floor: EligibilityStatus | null;
+  reasons: string[];
+} {
+  const statute = input.reliefStatute;
+  if (!statute || statute === "1203.3") {
+    return { pathway: currentPathway, floor: null, reasons: [] };
+  }
+
+  const reasons: string[] = [];
+  let floor: EligibilityStatus | null = null;
+  let pathway = currentPathway;
+  const probationDone = input.probationCompleted === "yes";
+  const noProbation = input.probationCompleted === "no";
+  const offSupervision = input.currentlyOnProbation === "no";
+  const conviction = isConvictionRecord(input.recordType);
+
+  if (statute === "17(b)") {
+    if (input.serviceType === FELONY_REDUCTION && input.recordType === FELONY) {
+      return { pathway: currentPathway, floor: null, reasons: [] };
+    }
+    reasons.push(
+      "They asked only to reduce a felony under Penal Code 17(b), but this intake is not on the felony-reduction pathway. An attorney should confirm the request."
+    );
+    return {
+      pathway: PATHWAYS.manual,
+      floor: "Needs attorney review",
+      reasons,
+    };
+  }
+
+  const chosen = pathwayForChosenStatute(statute, false);
+  if (!chosen) {
+    reasons.push(
+      "The dismissal they chose is not one this screening recognizes, so this needs manual review."
+    );
+    return { pathway: PATHWAYS.manual, floor: "Needs manual review", reasons };
+  }
+
+  if (statute === "1203.4") {
+    const probationRoute =
+      (input.recordType === MISDEMEANOR || input.recordType === FELONY) && probationDone;
+    const infractionWithProbation = input.recordType === INFRACTION && probationDone;
+    if (input.serviceType === FELONY_REDUCTION && input.recordType === FELONY) {
+      pathway = currentPathway;
+    } else if (
+      currentPathway === PATHWAYS.dismissalAuto &&
+      input.recordType === MISDEMEANOR &&
+      probationDone &&
+      offSupervision
+    ) {
+      pathway = PATHWAYS.dismissalAuto;
+    } else if (probationRoute || infractionWithProbation) {
+      pathway = PATHWAYS.dismissalReview;
+    } else if (conviction) {
+      pathway = PATHWAYS.dismissalReview;
+    }
+
+    if (input.recordType === INFRACTION && noProbation) {
+      reasons.push(
+        "They asked for a Penal Code 1203.4 dismissal, which is for a case where probation was granted. This infraction is marked as probation not completed, which usually uses Penal Code 1203.4a. An attorney should confirm which petition fits."
+      );
+      floor = raiseFloor(floor, "Needs attorney review");
+    } else if (
+      (input.recordType === MISDEMEANOR || input.recordType === FELONY) &&
+      noProbation &&
+      offSupervision
+    ) {
+      reasons.push(
+        "They asked for a Penal Code 1203.4 dismissal, which usually follows completed probation. Probation is not shown as completed, so this needs review before anyone relies on that petition."
+      );
+      floor = raiseFloor(floor, "Needs manual review");
+    } else if (!conviction && input.recordType) {
+      reasons.push(
+        "They asked for a Penal Code 1203.4 dismissal, but this record is not a standard conviction. An attorney should confirm which petition fits."
+      );
+      floor = raiseFloor(floor, "Needs attorney review");
+    }
+  } else if (statute === "1203.4a") {
+    const infractionAuto =
+      input.recordType === INFRACTION &&
+      !probationDone &&
+      offSupervision &&
+      currentPathway === PATHWAYS.infractionAuto;
+    pathway = infractionAuto ? PATHWAYS.infractionAuto : PATHWAYS.infractionReview;
+
+    if (probationDone) {
+      reasons.push(
+        "They asked for a Penal Code 1203.4a dismissal, which is for a case where probation was not granted. They also said probation was completed, so an attorney should confirm which petition fits."
+      );
+      floor = raiseFloor(floor, "Needs attorney review");
+    }
+    if (input.recordType === FELONY) {
+      reasons.push(
+        "They asked for a Penal Code 1203.4a dismissal. That statute is for a misdemeanor or infraction, not a felony. An attorney should confirm which petition fits."
+      );
+      floor = raiseFloor(floor, "Needs attorney review");
+    } else if (!conviction && input.recordType) {
+      reasons.push(
+        "They asked for a Penal Code 1203.4a dismissal, but this record is not a misdemeanor or infraction. An attorney should confirm which petition fits."
+      );
+      floor = raiseFloor(floor, "Needs attorney review");
+    } else if (input.recordType === MISDEMEANOR && !probationDone) {
+      reasons.push(
+        "They asked for a Penal Code 1203.4a dismissal. That can fit a misdemeanor when probation was not granted, but this intake is not a clean auto-route, so it needs review."
+      );
+      floor = raiseFloor(floor, "Needs manual review");
+    }
+  } else if (statute === "1203.41" || statute === "1203.42") {
+    pathway = chosen;
+    floor = raiseFloor(floor, "Needs attorney review");
+    if (statute === "1203.41") {
+      reasons.push(
+        "They asked for dismissal under Penal Code 1203.41 after a county jail sentence. That is a different petition from the probation-based Penal Code 1203.4 route, and it needs attorney review."
+      );
+    } else {
+      reasons.push(
+        "They asked for dismissal under Penal Code 1203.42 after a state prison sentence. That is a different petition from the probation-based Penal Code 1203.4 route, and it needs attorney review."
+      );
+    }
+    if (input.recordType && input.recordType !== FELONY) {
+      reasons.push(
+        `${statuteLabel(statute)} is for a felony jail or prison sentence. This record is a ${input.recordType.toLowerCase()}, so that dismissal does not fit the answers they gave.`
+      );
+    }
+    if (probationDone) {
+      reasons.push(
+        `They said probation was completed, but ${statuteLabel(statute)} is for a finished jail or prison sentence rather than completed probation. An attorney should confirm the sentence.`
+      );
+    }
+    if (input.serviceType === FELONY_REDUCTION) {
+      reasons.push(
+        "They also asked for a felony reduction. An attorney should confirm whether Penal Code 17(b) belongs with this jail or prison dismissal."
+      );
+    }
+  } else if (statute === "1203.43") {
+    pathway = PATHWAYS.deferredEntryReview;
+    floor = raiseFloor(floor, "Needs attorney review");
+    reasons.push(
+      "They asked for relief under Penal Code 1203.43 after a drug deferred-entry case. That is a specialized petition and needs attorney review."
+    );
+  } else if (statute === "1203.49") {
+    pathway = PATHWAYS.traffickingReview;
+    floor = raiseFloor(floor, "Needs attorney review");
+    reasons.push(
+      "They asked for relief under Penal Code 1203.49 as a human-trafficking victim. That is a specialized petition and needs attorney review."
+    );
+  }
+
+  if (pathway !== currentPathway && currentPathway !== PATHWAYS.manual) {
+    reasons.push(
+      `The suggested pathway now follows the dismissal they chose, ${statuteLabel(statute)}, instead of the probation-based default.`
+    );
+  }
+
+  for (const extra of input.additionalCases) {
+    const extraReason = extraCaseFitReason(statute, extra.recordType);
+    if (extraReason) {
+      reasons.push(extraReason);
+      floor = raiseFloor(floor, extra.recordType === FELONY ? "Needs attorney review" : "Needs manual review");
+    }
+  }
+
+  return { pathway, floor, reasons };
+}
+
 function additionalCaseNotes(cases: readonly { recordType: string }[]): {
   floor: EligibilityStatus | null;
   reasons: string[];
@@ -455,6 +696,7 @@ export function screenEligibility(input: ScreeningInput): ScreeningResult {
   const answers = normalize(input);
   const base = baseRoute(answers);
   const reasons = [...base.reasons];
+  let pathway = base.pathway;
 
   let status: EligibilityStatus =
     base.disposition === "auto"
@@ -564,13 +806,32 @@ export function screenEligibility(input: ScreeningInput): ScreeningResult {
     if (extra.floor) status = raise(status, extra.floor);
   }
 
-  if (status === "Likely not eligible" && base.pathway.includes("(auto-route)")) {
+  const relief = reliefChoiceNotes(answers, pathway);
+  pathway = relief.pathway;
+  reasons.push(...relief.reasons);
+  if (relief.floor) {
+    const prisonOrJail = answers.reliefStatute === "1203.41" || answers.reliefStatute === "1203.42";
+    // Unfinished probation is the usual felony/misdemeanor manual path. A
+    // 1203.41 or 1203.42 choice is a sentence question for an attorney, so
+    // that conviction stays in attorney review instead of generic manual review.
+    if (
+      prisonOrJail &&
+      isConvictionRecord(answers.recordType) &&
+      status === "Needs manual review"
+    ) {
+      status = "Needs attorney review";
+    } else {
+      status = raise(status, relief.floor);
+    }
+  }
+
+  if (status === "Likely not eligible" && pathway.includes("(auto-route)")) {
     reasons.push("Do not auto-route this intake. Follow the eligibility status above.");
   }
 
   return {
     status,
-    pathway: base.pathway,
+    pathway,
     needsAttorneyReview: status !== "Likely eligible" || multi,
     reasons,
   };
