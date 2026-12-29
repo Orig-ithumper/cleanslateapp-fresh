@@ -365,9 +365,10 @@ test("misdemeanor with completed probation and a 1203.42 choice is not payable",
     reliefBasis: "",
   });
   assert.notEqual(result.status, "Likely eligible");
-  assert.equal(result.status, "Needs attorney review");
+  assert.equal(result.status, "Needs manual review");
   assert.equal(result.pathway, PATHWAYS.statePrisonReview);
   assert.equal(result.needsAttorneyReview, true);
+  assert.equal(result.reliefAnswerConflict, true);
   assert.match(result.reasons.join(" "), /1203\.42/);
   assert.match(result.reasons.join(" "), /state prison/i);
   assert.match(result.reasons.join(" "), /misdemeanor/i);
@@ -385,6 +386,7 @@ test("felony with a 1203.42 choice stays in attorney review on a 1203.42 pathway
   assert.equal(completedProbation.status, "Needs attorney review");
   assert.equal(completedProbation.pathway, PATHWAYS.statePrisonReview);
   assert.equal(completedProbation.needsAttorneyReview, true);
+  assert.equal(completedProbation.reliefAnswerConflict, false);
   assert.match(completedProbation.reasons.join(" "), /1203\.42/);
   assert.doesNotMatch(completedProbation.pathway, /1203\.4 \//);
 
@@ -406,9 +408,10 @@ test("a 1203.41 jail-sentence choice that conflicts with the other answers is no
     reliefBasis: "two_years_county",
   });
   assert.notEqual(misdemeanorJail.status, "Likely eligible");
-  assert.equal(misdemeanorJail.status, "Needs attorney review");
+  assert.equal(misdemeanorJail.status, "Needs manual review");
   assert.equal(misdemeanorJail.pathway, PATHWAYS.countyJailReview);
   assert.equal(misdemeanorJail.needsAttorneyReview, true);
+  assert.equal(misdemeanorJail.reliefAnswerConflict, true);
   assert.match(misdemeanorJail.reasons.join(" "), /1203\.41/);
   assert.match(misdemeanorJail.reasons.join(" "), /county jail/i);
 
@@ -419,6 +422,7 @@ test("a 1203.41 jail-sentence choice that conflicts with the other answers is no
   });
   assert.equal(prisonThenCounty.status, "Needs attorney review");
   assert.equal(prisonThenCounty.pathway, PATHWAYS.countyJailReview);
+  assert.equal(prisonThenCounty.reliefAnswerConflict, false);
   assert.match(prisonThenCounty.reasons.join(" "), /1203\.41/);
 });
 
@@ -452,8 +456,9 @@ test("1203.4a against completed probation, and specialized statutes, go to revie
     reliefStatute: "1203.4a",
     reliefBasis: "honest_life",
   });
-  assert.equal(noProbationStatute.status, "Needs attorney review");
+  assert.equal(noProbationStatute.status, "Needs manual review");
   assert.equal(noProbationStatute.pathway, PATHWAYS.infractionReview);
+  assert.equal(noProbationStatute.reliefAnswerConflict, true);
   assert.match(noProbationStatute.reasons.join(" "), /1203\.4a/);
 
   const deferred = screen({
@@ -600,6 +605,43 @@ test("Notion columns are filled only when they exist and can hold the value", ()
   );
   assert.deepEqual(newPathwayStatusPresent[NOTION_ELIGIBILITY_PROPERTIES.pathway], {
     status: { name: PATHWAYS.statePrisonReview },
+  });
+
+  const confirmation = screeningNotionProperties(
+    {
+      "Client outcome": { type: "select", select: { options: [{ name: "Attorney referral" }] } },
+    },
+    prisonChoice,
+    "Needs confirmation"
+  );
+  assert.deepEqual(confirmation[NOTION_ELIGIBILITY_PROPERTIES.clientOutcome], {
+    select: { name: "Needs confirmation" },
+  });
+
+  const confirmationStatusMissing = screeningNotionProperties(
+    {
+      "Client outcome": {
+        type: "status",
+        status: { options: [{ name: "Qualified" }, { name: "Attorney referral" }] },
+      },
+    },
+    prisonChoice,
+    "Needs confirmation"
+  );
+  assert.deepEqual(confirmationStatusMissing, {});
+
+  const confirmationStatusPresent = screeningNotionProperties(
+    {
+      "Client outcome": {
+        type: "status",
+        status: { options: [{ name: "Needs confirmation" }] },
+      },
+    },
+    prisonChoice,
+    "Needs confirmation"
+  );
+  assert.deepEqual(confirmationStatusPresent[NOTION_ELIGIBILITY_PROPERTIES.clientOutcome], {
+    status: { name: "Needs confirmation" },
   });
 
   const veteranOn = checkboxIfPresent(

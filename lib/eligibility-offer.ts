@@ -1,7 +1,8 @@
 /**
  * Client-facing intake outcome. Staff screening stays in eligibility.ts.
  * A payment link is offered only for the Qualified / Likely Eligible outcome.
- * Ineligible and Attorney Referral never receive a payment link or payment email.
+ * Ineligible, Attorney Referral, and Needs confirmation never receive a
+ * payment link or payment email.
  */
 
 import type { EligibilityStatus, ScreeningResult } from "./eligibility.ts";
@@ -10,6 +11,7 @@ export const CLIENT_OUTCOMES = [
   "Qualified",
   "Ineligible",
   "Attorney referral",
+  "Needs confirmation",
 ] as const;
 
 export type ClientOutcome = (typeof CLIENT_OUTCOMES)[number];
@@ -35,6 +37,12 @@ export function clientOutcome(
   }
   if (screening?.status === "Likely not eligible") {
     return "Ineligible";
+  }
+  if (
+    screening?.reliefAnswerConflict === true &&
+    screening.status === "Needs manual review"
+  ) {
+    return "Needs confirmation";
   }
   return "Attorney referral";
 }
@@ -91,6 +99,22 @@ export function clientEligibilityView(
       nextSteps: [
         "No payment is requested, and we will not send a payment link for this intake.",
         "If your situation changes, such as a pending case closing or supervision ending, you may submit a new intake later.",
+        "If you need legal advice about your situation, consult a licensed California attorney or a legal aid organization.",
+      ],
+    };
+  }
+
+  if (outcome === "Needs confirmation") {
+    return {
+      outcome,
+      status,
+      qualifiesForPayment: false,
+      headline: "We need to confirm one detail",
+      summary:
+        "We saved your intake and will contact you at the email or phone you provided.",
+      nextSteps: [
+        "No payment is requested, and we will not send a payment link for this intake.",
+        "Please watch for a message from us if we need to confirm an answer.",
         "If you need legal advice about your situation, consult a licensed California attorney or a legal aid organization.",
       ],
     };

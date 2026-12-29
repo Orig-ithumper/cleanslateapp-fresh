@@ -12,6 +12,7 @@
 
 import { FLAG_KEYS, type FlagKey, type ServiceType } from "./catalog.ts";
 import type { RecordType } from "./intake-options.ts";
+import { staffConfirmationConflicts } from "./relief-conflict.ts";
 
 const EXPUNGEMENT: ServiceType = "Expungement";
 const RECORD_SEALING: ServiceType = "Record Sealing";
@@ -55,6 +56,7 @@ export const NOTION_ELIGIBILITY_PROPERTIES = {
   status: "Eligibility Status",
   pathway: "Suggested Pathway",
   needsAttorneyReview: "Needs Attorney Review",
+  clientOutcome: "Client outcome",
 } as const;
 
 export const VETERAN_DISCOUNT_PROPERTY = "Veteran Discount Requested";
@@ -80,6 +82,8 @@ export type ScreeningResult = {
   pathway: SuggestedPathway;
   needsAttorneyReview: boolean;
   reasons: string[];
+  /** True when the dismissal choice contradicts the other answers and staff should confirm. */
+  reliefAnswerConflict?: boolean;
 };
 
 export type ScreeningBlock =
@@ -825,6 +829,18 @@ export function screenEligibility(input: ScreeningInput): ScreeningResult {
     }
   }
 
+  const staffConflicts = staffConfirmationConflicts(answers);
+  const reliefAnswerConflict = staffConflicts.length > 0;
+  if (reliefAnswerConflict && status !== "Likely not eligible") {
+    status = "Needs manual review";
+    reasons.push(
+      "The dismissal they chose does not match the other answers. Staff should confirm the mismatch before treating this as an attorney referral."
+    );
+    for (const conflict of staffConflicts) {
+      reasons.push(conflict.message);
+    }
+  }
+
   if (status === "Likely not eligible" && pathway.includes("(auto-route)")) {
     reasons.push("Do not auto-route this intake. Follow the eligibility status above.");
   }
@@ -834,6 +850,7 @@ export function screenEligibility(input: ScreeningInput): ScreeningResult {
     pathway,
     needsAttorneyReview: status !== "Likely eligible" || multi,
     reasons,
+    reliefAnswerConflict,
   };
 }
 
@@ -910,7 +927,8 @@ function textProperty(value: unknown, content: string): NotionPropertyUpdate | n
  */
 export function screeningNotionProperties(
   schema: Record<string, unknown> | null | undefined,
-  result: ScreeningResult
+  result: ScreeningResult,
+  clientOutcomeName?: string
 ): Record<string, NotionPropertyUpdate> {
   if (!schema) return {};
   const properties: Record<string, NotionPropertyUpdate> = {};
@@ -924,7 +942,34 @@ export function screeningNotionProperties(
       checkbox: result.needsAttorneyReview,
     };
   }
+  if (clientOutcomeName) {
+    const outcome = clientOutcomeProperty(
+      schema[NOTION_ELIGIBILITY_PROPERTIES.clientOutcome],
+      clientOutcomeName
+    );
+    if (outcome) properties[NOTION_ELIGIBILITY_PROPERTIES.clientOutcome] = outcome;
+  }
   return properties;
+}
+
+/**
+ * Client outcome is optional. Select and rich text can take a new name.
+ * Status is written only when that option already exists, so a new outcome
+ * cannot fail the page insert.
+ */
+function clientOutcomeProperty(
+  schemaValue: unknown,
+  content: string
+): NotionPropertyUpdate | null {
+  const type = propertyType(schemaValue);
+  if (type === "rich_text") return richText(content);
+  if (type === "select") return { select: { name: content } };
+  if (type === "status") {
+    const names = optionNames(schemaValue, "status");
+    if (names?.includes(content)) return { status: { name: content } };
+    return null;
+  }
+  return null;
 }
 
 /** A checkbox column is set only when that exact property already exists. */
