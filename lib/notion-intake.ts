@@ -123,3 +123,53 @@ export function notionNeedsAttorneyReview(page: unknown): boolean | null {
   if (!properties) return null;
   return checkboxValue(properties["Needs Attorney Review"]);
 }
+
+const OPTIONAL_TAX_AMOUNT_PROPERTIES = ["Sales Tax", "Tax Amount", "Amount Tax"] as const;
+const OPTIONAL_CHARGED_AMOUNT_PROPERTIES = [
+  "Amount Paid",
+  "Amount Charged",
+  "Payment Amount",
+] as const;
+
+function numberPropertyIfPresent(
+  properties: Record<string, unknown>,
+  names: readonly string[],
+  dollars: number
+): Record<string, { number: number }> {
+  for (const name of names) {
+    const property = asRecord(properties[name]);
+    if (!property) continue;
+    if (property.type === "number" || "number" in property) {
+      return { [name]: { number: dollars } };
+    }
+  }
+  return {};
+}
+
+function centsToDollars(cents: number): number {
+  return Math.round(cents) / 100;
+}
+
+/**
+ * Optional Notion number columns for a settled Checkout. Missing columns are
+ * omitted so a payment update never fails because tax was not added to the
+ * database. Court filing-fee columns are left unchanged.
+ */
+export function optionalCheckoutAmountProperties(
+  page: unknown,
+  amounts: { taxCents: number; chargedCents: number }
+): Record<string, { number: number }> {
+  const properties = asRecord(asRecord(page)?.properties);
+  if (!properties) return {};
+  const taxCents = Number.isInteger(amounts.taxCents) && amounts.taxCents >= 0 ? amounts.taxCents : 0;
+  const chargedCents =
+    Number.isInteger(amounts.chargedCents) && amounts.chargedCents >= 0 ? amounts.chargedCents : 0;
+  return {
+    ...numberPropertyIfPresent(properties, OPTIONAL_TAX_AMOUNT_PROPERTIES, centsToDollars(taxCents)),
+    ...numberPropertyIfPresent(
+      properties,
+      OPTIONAL_CHARGED_AMOUNT_PROPERTIES,
+      centsToDollars(chargedCents)
+    ),
+  };
+}

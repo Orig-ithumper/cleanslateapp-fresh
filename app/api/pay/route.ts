@@ -12,6 +12,7 @@ import { verifyPaymentLinkToken } from "../../../lib/payment-link";
 import { paymentStatusIsSettled } from "../../../lib/payment-status";
 import { clientAddress, createRateLimiter } from "../../../lib/rate-limit";
 import { siteOrigin } from "../../../lib/site";
+import { serviceFeeCheckoutSessionParams, stripeAutomaticTaxEnabled } from "../../../lib/stripe-tax";
 import { Client } from "@notionhq/client";
 
 export const runtime = "nodejs";
@@ -105,6 +106,7 @@ export async function GET(req: NextRequest) {
       filingFee: summary.filingFee,
       county: summary.county,
       caseNumber: summary.caseNumber,
+      automaticTax: stripeAutomaticTaxEnabled(),
     },
     200
   );
@@ -168,28 +170,16 @@ export async function POST(req: NextRequest) {
 
   try {
     const origin = siteOrigin();
-    const session = await getStripe().checkout.sessions.create({
-      mode: "payment",
-      payment_method_types: ["card"],
-      customer_email: summary.email,
-      line_items: [
-        {
-          price_data: {
-            currency: "usd",
-            product_data: { name: `${summary.serviceType} Service Fee` },
-            unit_amount: expectedCents,
-          },
-          quantity: 1,
-        },
-      ],
-      metadata: {
-        notionRecordId: verified.recordId,
+    const session = await getStripe().checkout.sessions.create(
+      serviceFeeCheckoutSessionParams({
+        email: summary.email,
         serviceType: summary.serviceType,
-      },
-      allow_promotion_codes: true,
-      success_url: `${origin}/confirmation?id=${encodeURIComponent(verified.recordId)}`,
-      cancel_url: `${origin}/pay?token=${encodeURIComponent(token)}`,
-    });
+        unitAmountCents: expectedCents,
+        notionRecordId: verified.recordId,
+        successUrl: `${origin}/confirmation?id=${encodeURIComponent(verified.recordId)}`,
+        cancelUrl: `${origin}/pay?token=${encodeURIComponent(token)}`,
+      })
+    );
     if (!session.url) {
       console.error("[pay] Stripe session had no URL");
       return json(req, { error: "Payment setup failed. Please try again." }, 502);

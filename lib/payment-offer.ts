@@ -10,6 +10,7 @@ import {
   paymentPageUrl,
 } from "./payment-link.ts";
 import { siteOrigin } from "./site.ts";
+import { californiaSalesTaxNote } from "./stripe-tax.ts";
 
 export type PaymentOfferResult = {
   qualifiesForPayment: boolean;
@@ -84,6 +85,7 @@ export async function offerPaymentIfQualified(params: {
     estimatedCourtFilingFee: formatUsd(CALIFORNIA.estimatedCourtFilingFee),
     paymentUrl,
     siteUrl: siteOrigin(),
+    salesTaxNote: californiaSalesTaxNote(),
   });
 
   let sent: ResendSendResult;

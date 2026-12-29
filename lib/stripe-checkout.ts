@@ -5,6 +5,10 @@
  * must not require amount_total === catalog fee. The catalog fee is still
  * enforced on the pre-discount subtotal, and any reduction must match
  * Stripe's recorded discount.
+ *
+ * Exclusive Stripe Tax adds total_details.amount_tax on top of that
+ * discounted subtotal. amount_total is the amount actually charged,
+ * including tax. A 100% off code still settles at $0.00 with $0.00 tax.
  */
 
 export type CheckoutAmountFields = {
@@ -21,7 +25,13 @@ export type CheckoutAmountFields = {
 };
 
 export type CheckoutValidationResult =
-  | { ok: true; chargedCents: number; subtotalCents: number; discountCents: number }
+  | {
+      ok: true;
+      chargedCents: number;
+      subtotalCents: number;
+      discountCents: number;
+      taxCents: number;
+    }
   | { ok: false; kind: "unsettled" | "mismatch"; message: string };
 
 const SETTLED_PAYMENT_STATUSES = new Set(["paid", "no_payment_required"]);
@@ -38,13 +48,19 @@ export function chargedAmountCents(session: CheckoutAmountFields): number {
   return isNonNegativeInt(session.amount_total) ? session.amount_total : 0;
 }
 
+export function taxAmountCents(session: CheckoutAmountFields): number {
+  const tax = session.total_details?.amount_tax;
+  return isNonNegativeInt(tax) ? tax : 0;
+}
+
 /**
  * Accept a completed Checkout Session only when:
  * - mode is payment
  * - payment_status is paid or no_payment_required (never unpaid)
  * - currency is usd
  * - pre-discount subtotal matches the catalog service fee
- * - any drop from subtotal to total equals Stripe's amount_discount
+ * - exclusive tax, if present, is added on top of the discounted subtotal
+ * - amount_total equals subtotal minus discount plus tax
  */
 export function validateCheckoutPayment(
   session: CheckoutAmountFields,
@@ -123,19 +139,19 @@ export function validateCheckoutPayment(
       message: "shipping or tax is invalid",
     };
   }
-  if (shipping !== 0 || tax !== 0) {
+  if (shipping !== 0) {
     return {
       ok: false,
       kind: "mismatch",
-      message: "unexpected shipping or tax on a service-fee checkout",
+      message: "unexpected shipping on a service-fee checkout",
     };
   }
 
-  if (subtotal - total !== discount) {
+  if (subtotal - discount + tax !== total) {
     return {
       ok: false,
       kind: "mismatch",
-      message: `discount ${discount} does not explain subtotal ${subtotal} to total ${total}`,
+      message: `discount ${discount} and tax ${tax} do not explain subtotal ${subtotal} to total ${total}`,
     };
   }
 
@@ -152,5 +168,6 @@ export function validateCheckoutPayment(
     chargedCents: total,
     subtotalCents: subtotal,
     discountCents: discount,
+    taxCents: tax,
   };
 }

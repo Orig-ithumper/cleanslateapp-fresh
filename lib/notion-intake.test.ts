@@ -1,6 +1,10 @@
 import assert from "node:assert/strict";
 import test from "node:test";
-import { savedIntakeFromNotionPage, savedIntakeMayPay } from "./notion-intake.ts";
+import {
+  optionalCheckoutAmountProperties,
+  savedIntakeFromNotionPage,
+  savedIntakeMayPay,
+} from "./notion-intake.ts";
 
 const page = {
   properties: {
@@ -37,5 +41,29 @@ test("paid, review, and ineligible Notion records cannot open payment", () => {
   assert.equal(
     savedIntakeMayPay({ ...summary!, eligibilityStatus: "Needs attorney review" }, true),
     false
+  );
+});
+
+test("checkout tax is written only when a matching Notion number column exists", () => {
+  assert.deepEqual(
+    optionalCheckoutAmountProperties(page, { taxCents: 1741, chargedCents: 21641 }),
+    {}
+  );
+  assert.deepEqual(
+    optionalCheckoutAmountProperties(
+      {
+        properties: {
+          ...page.properties,
+          "Sales Tax": { type: "number", number: null },
+          "Amount Paid": { type: "number", number: 0 },
+          "Filing Fee": { type: "number", number: 120 },
+        },
+      },
+      { taxCents: 1741, chargedCents: 21641 }
+    ),
+    {
+      "Sales Tax": { number: 17.41 },
+      "Amount Paid": { number: 216.41 },
+    }
   );
 });

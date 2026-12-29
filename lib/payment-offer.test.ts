@@ -108,6 +108,36 @@ test("qualified intake sends a payment-link email", async () => {
   assert.match(sent[0]?.html ?? "", /personal payment link|Open your payment page/);
   assert.match(sent[0]?.html ?? "", /Filing Engine v2\.0/);
   assert.match(sent[0]?.html ?? "", /not a law firm/);
+  assert.equal((sent[0]?.html ?? "").includes("Plus applicable California sales tax"), false);
+});
+
+test("qualified payment-link email notes California sales tax only when the tax flag is on", async () => {
+  process.env.PAYMENT_LINK_SECRET = "test-payment-link-secret";
+  process.env.NEXT_PUBLIC_BASE_URL = "https://apply.my-clean-slate.com";
+  const previous = process.env.STRIPE_AUTOMATIC_TAX;
+  process.env.STRIPE_AUTOMATIC_TAX = "true";
+  try {
+    const value = intake();
+    const sent: { html: string }[] = [];
+    const result = await offerPaymentIfQualified({
+      intake: value,
+      recordId: "aaaaaaaa-bbbb-4ccc-8ddd-eeeeeeeeeeee",
+      screening: screenEligibility(value),
+      deps: {
+        sendEmail: async (message) => {
+          sent.push({ html: message.html });
+          return { ok: true };
+        },
+      },
+    });
+    assert.equal(result.emailSent, true);
+    assert.match(sent[0]?.html ?? "", /Plus applicable California sales tax/);
+    assert.match(sent[0]?.html ?? "", /Filing Engine v2\.0/);
+    assert.match(sent[0]?.html ?? "", /not included/);
+  } finally {
+    if (previous === undefined) delete process.env.STRIPE_AUTOMATIC_TAX;
+    else process.env.STRIPE_AUTOMATIC_TAX = previous;
+  }
 });
 
 test("misdemeanor intake that chose 1203.42 does not send a payment-link email", async () => {

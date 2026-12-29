@@ -47,6 +47,9 @@ export const CALIFORNIA = {
   waiverAvailable: true,
 } as const;
 
+/** Shown next to the service fee only when STRIPE_AUTOMATIC_TAX is on. */
+export const CALIFORNIA_SALES_TAX_NOTE = "Plus applicable California sales tax";
+
 export const CONTACT_METHODS = ["Phone", "Email", "Text"] as const;
 
 export type ContactMethod = (typeof CONTACT_METHODS)[number];
