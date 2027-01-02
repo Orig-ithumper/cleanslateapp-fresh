@@ -6,6 +6,7 @@
 import { randomUUID } from "node:crypto";
 import { del, put } from "@vercel/blob";
 import { missingBlobConfigNames, blobStoreConfigured } from "./blob-auth.ts";
+import { deleteBlobWithRetry } from "./blob-delete.ts";
 import { errorSummary } from "./error-summary.ts";
 import { isPrivateBlobUrl } from "./uploads.ts";
 import type { ValidWaitlistSignup } from "./waitlist.ts";
@@ -85,10 +86,11 @@ export async function saveWaitlistSignup(
       addRandomSuffix: false,
     });
     if (!isPrivateBlobUrl(blob.url)) {
-      try {
-        await deleteObject(blob.pathname);
-      } catch (err) {
-        console.error("[waitlist] Public waitlist file could not be removed", errorSummary(err));
+      const removed = await deleteBlobWithRetry(blob.pathname, async (target) => {
+        await deleteObject(target);
+      });
+      if (!removed) {
+        console.error("[waitlist] Public waitlist file is still stored");
       }
       return {
         ok: false,

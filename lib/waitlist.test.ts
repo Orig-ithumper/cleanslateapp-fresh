@@ -17,6 +17,7 @@ function signup(overrides: Record<string, unknown> = {}) {
     phone: "",
     county: "Travis",
     note: "",
+    adult: true,
     ...overrides,
   };
 }
@@ -50,6 +51,18 @@ test("accepts a complete Texas waitlist signup and a Michigan signup with a note
   if (!michigan.ok) return;
   assert.equal(michigan.value.state, "Michigan");
   assert.equal(michigan.value.note, "Misdemeanor from a few years ago.");
+});
+
+test("waitlist rejects a Social Security number in the note and a missing adult confirmation", () => {
+  const ssn = validateWaitlistSignup(signup({ note: "My number is 123-45-6789." }));
+  assert.equal(ssn.ok, false);
+  if (ssn.ok) return;
+  assert.equal(ssn.errors.note, "Please remove any Social Security number from this note.");
+
+  const adult = validateWaitlistSignup(signup({ adult: false }));
+  assert.equal(adult.ok, false);
+  if (adult.ok) return;
+  assert.equal(adult.errors.adult, "Confirm that you are 18 or older.");
 });
 
 test("waitlist rejects California, a mismatched county, and a bad email", () => {
@@ -92,6 +105,7 @@ test("waitlist store writes a private JSON file and fails closed when blob is mi
       phone: "",
       county: "Travis",
       note: "",
+      adult: true,
     },
     {
       configured: () => true,
@@ -108,7 +122,7 @@ test("waitlist store writes a private JSON file and fails closed when blob is mi
   );
   assert.equal(saved.ok, true);
   assert.equal(writes.length, 1);
-  assert.equal(writes[0]?.pathname, waitlistPathname("Texas", "11111111-1111-4111-8111-111111111111"));
+  assert.equal(writes[0]?.pathname, "waitlist/texas/11111111-1111-4111-8111-111111111111.json");
   const stored = JSON.parse(writes[0]?.body ?? "{}") as { state?: string; kind?: string };
   assert.equal(stored.state, "Texas");
   assert.equal(stored.kind, "waitlist");
@@ -121,6 +135,7 @@ test("waitlist store writes a private JSON file and fails closed when blob is mi
       phone: "",
       county: "Wayne",
       note: "",
+      adult: true,
     },
     { configured: () => false }
   );
@@ -139,6 +154,7 @@ test("waitlist store deletes a file that was not stored privately", async () => 
       phone: "",
       county: "Wayne",
       note: "",
+      adult: true,
     },
     {
       configured: () => true,

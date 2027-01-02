@@ -37,6 +37,7 @@ export default function WaitlistForm({ state }: { state: WaitlistState }) {
   const [phone, setPhone] = useState("");
   const [county, setCounty] = useState("");
   const [note, setNote] = useState("");
+  const [adult, setAdult] = useState(false);
   const [errors, setErrors] = useState<WaitlistFieldErrors>({});
   const [submitting, setSubmitting] = useState(false);
   const [submitError, setSubmitError] = useState<string | null>(null);
@@ -54,6 +55,7 @@ export default function WaitlistForm({ state }: { state: WaitlistState }) {
       phone,
       county,
       note,
+      adult,
     });
     if (!parsed.ok) {
       setErrors(parsed.errors);
@@ -127,6 +129,7 @@ export default function WaitlistForm({ state }: { state: WaitlistState }) {
           value={fullName}
           onChange={(event) => setFullName(event.target.value)}
           aria-invalid={Boolean(errors.fullName)}
+          aria-describedby={errors.fullName ? "waitlist-name-error" : undefined}
           className={inputBorder("fullName")}
         />
         <FieldError id="waitlist-name-error" message={errors.fullName} />
@@ -143,6 +146,7 @@ export default function WaitlistForm({ state }: { state: WaitlistState }) {
           value={email}
           onChange={(event) => setEmail(event.target.value)}
           aria-invalid={Boolean(errors.email)}
+          aria-describedby={errors.email ? "waitlist-email-error" : undefined}
           className={inputBorder("email")}
         />
         <FieldError id="waitlist-email-error" message={errors.email} />
@@ -159,6 +163,7 @@ export default function WaitlistForm({ state }: { state: WaitlistState }) {
           value={phone}
           onChange={(event) => setPhone(formatPhoneInput(event.target.value))}
           aria-invalid={Boolean(errors.phone)}
+          aria-describedby={errors.phone ? "waitlist-phone-error" : undefined}
           className={inputBorder("phone")}
         />
         <FieldError id="waitlist-phone-error" message={errors.phone} />
@@ -173,6 +178,7 @@ export default function WaitlistForm({ state }: { state: WaitlistState }) {
           value={county}
           onChange={(event) => setCounty(event.target.value)}
           aria-invalid={Boolean(errors.county)}
+          aria-describedby={errors.county ? "waitlist-county-error" : undefined}
           className={inputBorder("county")}
         >
           <option value="">Choose a county...</option>
@@ -189,7 +195,7 @@ export default function WaitlistForm({ state }: { state: WaitlistState }) {
         <label htmlFor="waitlist-note" className="mb-1.5 block text-sm font-medium text-gray-800">
           What&apos;s on your record? (optional)
         </label>
-        <p className="mb-2 text-xs text-gray-600">
+        <p id="waitlist-note-help" className="mb-2 text-xs text-gray-600">
           A short note is enough. Please do not include a Social Security number.
         </p>
         <textarea
@@ -199,10 +205,33 @@ export default function WaitlistForm({ state }: { state: WaitlistState }) {
           value={note}
           onChange={(event) => setNote(event.target.value)}
           aria-invalid={Boolean(errors.note)}
+          aria-describedby={errors.note ? "waitlist-note-error" : "waitlist-note-help"}
           className={inputBorder("note")}
         />
         <FieldError id="waitlist-note-error" message={errors.note} />
       </div>
+
+      <div id="adult">
+        <label className="flex items-start gap-2 text-sm text-gray-800">
+          <input
+            id="waitlist-adult"
+            type="checkbox"
+            checked={adult}
+            onChange={(event) => setAdult(event.target.checked)}
+            aria-invalid={Boolean(errors.adult)}
+            aria-describedby={errors.adult ? "waitlist-adult-error" : undefined}
+            className="mt-1"
+          />
+          <span>I am 18 or older. *</span>
+        </label>
+        <FieldError id="waitlist-adult-error" message={errors.adult} />
+      </div>
+
+      {Object.keys(errors).length > 0 ? (
+        <p role="alert" className="text-sm text-red-700">
+          Please fix the highlighted fields and try again.
+        </p>
+      ) : null}
 
       {submitError ? (
         <p role="alert" className="text-sm text-red-700">

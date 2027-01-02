@@ -369,6 +369,7 @@ export type ValidWaitlistSignup = {
   phone: string;
   county: string;
   note: string;
+  adult: true;
 };
 
 export function isWaitlistState(value: string): value is WaitlistState {
@@ -455,6 +456,12 @@ export function validateWaitlistSignup(
   const note = text(record.note);
   if (note.length > WAITLIST_NOTE_MAX || hasDisallowedControls(note, true)) {
     errors.note = `Keep this note to ${WAITLIST_NOTE_MAX} characters.`;
+  } else if (/\b\d{3}-?\d{2}-?\d{4}\b/.test(note) || /\b\d{9}\b/.test(note)) {
+    errors.note = "Please remove any Social Security number from this note.";
+  }
+
+  if (record.adult !== true) {
+    errors.adult = "Confirm that you are 18 or older.";
   }
 
   if (Object.keys(errors).length > 0 || !isWaitlistState(state)) {
@@ -470,6 +477,7 @@ export function validateWaitlistSignup(
       phone,
       county,
       note,
+      adult: true,
     },
   };
 }

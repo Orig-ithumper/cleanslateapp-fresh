@@ -699,7 +699,11 @@ export default function DynamicIntakeForm({
       const restoredWaitlist = isWaitlistState(stored.selectedState);
       if (!highlightGaps && stored.step !== undefined && !restoredWaitlist) setStep(stored.step);
       setServiceType(stored.serviceType);
-      setSelectedState(isWaitlistState(requestedState) ? requestedState : stored.selectedState);
+      setSelectedState(
+        isWaitlistState(requestedState)
+          ? requestedState
+          : stored.selectedState
+      );
       setFullName(stored.fullName);
       setPhone(stored.phone);
       setEmail(stored.email);
@@ -821,6 +825,8 @@ export default function DynamicIntakeForm({
       submissionId: submissionId.current,
     };
     if (!persistDraftRef.current) return;
+    // Keep an unfinished California draft intact while Texas or Michigan is open.
+    if (isWaitlistState(selectedState)) return;
     if (!draftHasProgress(snapshot)) {
       packedDraftRef.current = null;
       clearPersistedIntakeDraft(getBrowserDraftStorages());

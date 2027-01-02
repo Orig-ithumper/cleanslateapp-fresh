@@ -9,6 +9,7 @@ export const dynamic = "force-dynamic";
 export const maxDuration = 30;
 
 const waitlistLimiter = createRateLimiter(8, 10 * 60 * 1000);
+const MAX_WAITLIST_BODY_BYTES = 4096;
 
 function json(req: NextRequest, body: Record<string, unknown>, status: number) {
   return NextResponse.json(body, {
@@ -36,9 +37,14 @@ export async function POST(req: NextRequest) {
     return json(req, { error: "Too many waitlist attempts. Please wait and try again." }, 429);
   }
 
+  const raw = await req.text();
+  if (raw.length > MAX_WAITLIST_BODY_BYTES) {
+    return json(req, { error: "The waitlist form is too large." }, 413);
+  }
+
   let body: unknown;
   try {
-    body = await req.json();
+    body = JSON.parse(raw) as unknown;
   } catch {
     return json(req, { error: "Invalid JSON body" }, 400);
   }
