@@ -13,6 +13,8 @@ import { useRouter } from "next/navigation";
 import { upload, uploadPresigned } from "@vercel/blob/client";
 import LegalDisclosure from "./components/legal-disclosure";
 import SignaturePad from "./components/SignaturePad";
+import WaitlistForm from "./components/waitlist-form";
+import { isWaitlistState } from "../lib/waitlist";
 import {
   CALIFORNIA,
   CONTACT_METHODS,
@@ -392,6 +394,62 @@ function FieldError({ id, message }: { id: string; message?: string }) {
   );
 }
 
+function syncStateQuery(state: string) {
+  if (typeof window === "undefined") return;
+  const url = new URL(window.location.href);
+  if (isWaitlistState(state)) url.searchParams.set("state", state);
+  else url.searchParams.delete("state");
+  const next = `${url.pathname}${url.search}${url.hash}`;
+  const current = `${window.location.pathname}${window.location.search}${window.location.hash}`;
+  if (next !== current) window.history.replaceState(null, "", next);
+}
+
+function StateChoice({
+  selectedState,
+  showRecord,
+  error,
+  inputBorder,
+  onChange,
+}: {
+  selectedState: string;
+  showRecord: boolean;
+  error?: string;
+  inputBorder: (key: string) => string;
+  onChange: (value: string) => void;
+}) {
+  return (
+    <div id="state">
+      <label htmlFor="state-select" className="mb-1.5 block text-sm font-medium text-gray-800">
+        Select your state *
+      </label>
+      <p id="state-help" className="mb-2 text-xs text-gray-600">
+        California document preparation is open for all 58 counties. Texas and Michigan
+        are coming soon.
+      </p>
+      <select
+        id="state-select"
+        value={selectedState}
+        onChange={(event) => onChange(event.target.value)}
+        aria-describedby="state-help"
+        className={inputBorder("state")}
+      >
+        <option value="">Choose a state...</option>
+        <option value={CALIFORNIA.name}>{CALIFORNIA.name}</option>
+        <option value="Texas">Texas (Coming soon)</option>
+        <option value="Michigan">Michigan (Coming soon)</option>
+      </select>
+      <FieldError id="state-error" message={error} />
+      {showRecord ? (
+        <p className="mt-3 text-sm text-gray-600">
+          Next you will add your case details and choose the kind of
+          record relief you are seeking. Payment is requested only
+          after we review eligibility.
+        </p>
+      ) : null}
+    </div>
+  );
+}
+
 function YesNoControl({
   label,
   value,
@@ -516,6 +574,7 @@ export default function DynamicIntakeForm({
   const packedDraftRef = useRef<string | null>(null);
 
   const showRecord = selectedState === CALIFORNIA.name;
+  const waitlistState = isWaitlistState(selectedState) ? selectedState : null;
   const percent = Math.round((step / LAST_INTAKE_STEP) * 100);
   const years = incidentYears();
   const needsFullSsn = sanDiegoRequiresFullSsn({
@@ -632,12 +691,15 @@ export default function DynamicIntakeForm({
     const resumedSsnFull = formatSsnInput(held?.ssnFull ?? "");
     const resumedSignature = held?.signature || null;
     const resumedServerSignature = held?.serverSignature || null;
-    const highlightGaps = new URLSearchParams(window.location.search).get("fix") === "1";
+    const params = new URLSearchParams(window.location.search);
+    const highlightGaps = params.get("fix") === "1";
+    const requestedState = params.get("state") ?? "";
     if (restoreDraft) {
       const stored = restoreDraft;
-      if (!highlightGaps && stored.step !== undefined) setStep(stored.step);
+      const restoredWaitlist = isWaitlistState(stored.selectedState);
+      if (!highlightGaps && stored.step !== undefined && !restoredWaitlist) setStep(stored.step);
       setServiceType(stored.serviceType);
-      setSelectedState(stored.selectedState);
+      setSelectedState(isWaitlistState(requestedState) ? requestedState : stored.selectedState);
       setFullName(stored.fullName);
       setPhone(stored.phone);
       setEmail(stored.email);
@@ -673,7 +735,7 @@ export default function DynamicIntakeForm({
       if (!(held && (held.ssn4 || held.ssnFull || held.signature || held.serverSignature))) {
         setReenterSensitive(true);
       }
-      if (highlightGaps) {
+      if (highlightGaps && !restoredWaitlist && !isWaitlistState(requestedState)) {
         const checked = validateIntake({
           serviceType: stored.serviceType,
           state: stored.selectedState,
@@ -718,6 +780,8 @@ export default function DynamicIntakeForm({
           focusRequest.current = { errors: stepErrors, step: index };
         }
       }
+    } else if (isWaitlistState(requestedState)) {
+      setSelectedState(requestedState);
     }
     setDraftReady(true);
   }, []);
@@ -1197,13 +1261,12 @@ export default function DynamicIntakeForm({
     <main className="min-h-screen bg-gray-50 px-4 py-6 sm:py-10">
       <div className="mx-auto w-full max-w-3xl rounded-lg bg-white p-4 shadow-md sm:p-8">
         <h1 className="mb-4 text-center text-3xl font-extrabold text-indigo-700 sm:mb-6 sm:text-4xl">
-          Expungement Intake Form
+          {waitlistState ? `${waitlistState} waitlist` : "Expungement Intake Form"}
         </h1>
         <p className="mb-6 text-center text-gray-600">
-          Tell us about yourself and your case first. After you submit, we review
-          eligibility and email a personal payment link only if you appear likely
-          eligible. Filing Engine v2.0 then generates county-specific California
-          record-relief paperwork.
+          {waitlistState
+            ? `Document preparation for ${waitlistState} is not open yet. Join the waitlist if you want an email when it is. California intake stays available.`
+            : "Tell us about yourself and your case first. After you submit, we review eligibility and email a personal payment link only if you appear likely eligible. Filing Engine v2.0 then generates county-specific California record-relief paperwork."}
         </p>
         <LegalDisclosure variant="banner" className="mb-6" />
         {draftRestored ? (
@@ -1218,7 +1281,7 @@ export default function DynamicIntakeForm({
             </button>
           </div>
         ) : null}
-        {reenterSensitive ? (
+        {reenterSensitive && !waitlistState ? (
           <p
             role="status"
             className="mb-6 rounded-md border border-amber-200 bg-amber-50 px-4 py-3 text-sm text-amber-950"
@@ -1228,6 +1291,7 @@ export default function DynamicIntakeForm({
           </p>
         ) : null}
 
+        {waitlistState ? null : (
         <nav aria-label="Form progress" className="mb-6">
           <div className="mb-2 flex items-center justify-between gap-3">
             <p className="text-sm font-semibold text-gray-700">
@@ -1280,8 +1344,9 @@ export default function DynamicIntakeForm({
             })}
           </ol>
         </nav>
+        )}
 
-        {errorItems.length > 0 && (
+        {!waitlistState && errorItems.length > 0 && (
           <div
             ref={summaryRef}
             tabIndex={-1}
@@ -1301,12 +1366,30 @@ export default function DynamicIntakeForm({
           </div>
         )}
 
-        {submitError ? (
+        {!waitlistState && submitError ? (
           <p role="alert" className="mb-4 text-sm text-red-700">
             {submitError}
           </p>
         ) : null}
 
+        {waitlistState ? (
+          <div className="space-y-5">
+            <StateChoice
+              selectedState={selectedState}
+              showRecord={false}
+              error={errors.state}
+              inputBorder={inputBorder}
+              onChange={(value) => {
+                setSelectedState(value);
+                setStep(0);
+                setErrors({});
+                setSubmitError(null);
+                syncStateQuery(value);
+              }}
+            />
+            <WaitlistForm key={waitlistState} state={waitlistState} />
+          </div>
+        ) : (
         <form noValidate onSubmit={handleSubmit}>
           <div ref={panelRef} tabIndex={-1} className="outline-none">
             <h2 className="mb-5 text-lg font-semibold text-indigo-800">
@@ -1315,32 +1398,19 @@ export default function DynamicIntakeForm({
 
             {step === 0 && (
               <div className="space-y-5">
-                <div id="state">
-                  <label htmlFor="state-select" className="mb-1.5 block text-sm font-medium text-gray-800">
-                    Select your state *
-                  </label>
-                  <p id="state-help" className="mb-2 text-xs text-gray-600">
-                    We currently serve California only (all 58 counties).
-                  </p>
-                  <select
-                    id="state-select"
-                    value={selectedState}
-                    onChange={(event) => setSelectedState(event.target.value)}
-                    aria-describedby="state-help"
-                    className={inputBorder("state")}
-                  >
-                    <option value="">Choose a state...</option>
-                    <option value={CALIFORNIA.name}>{CALIFORNIA.name}</option>
-                  </select>
-                  <FieldError id="state-error" message={errors.state} />
-                  {showRecord ? (
-                    <p className="mt-3 text-sm text-gray-600">
-                      Next you will add your case details and choose the kind of
-                      record relief you are seeking. Payment is requested only
-                      after we review eligibility.
-                    </p>
-                  ) : null}
-                </div>
+                <StateChoice
+                  selectedState={selectedState}
+                  showRecord={showRecord}
+                  error={errors.state}
+                  inputBorder={inputBorder}
+                  onChange={(value) => {
+                    setSelectedState(value);
+                    setStep(0);
+                    setErrors({});
+                    setSubmitError(null);
+                    syncStateQuery(value);
+                  }}
+                />
 
                 <div id="fullName">
                   <label htmlFor="full-name" className="mb-1.5 block text-sm font-medium text-gray-800">
@@ -2186,6 +2256,7 @@ export default function DynamicIntakeForm({
             )}
           </div>
         </form>
+        )}
       </div>
     </main>
   );

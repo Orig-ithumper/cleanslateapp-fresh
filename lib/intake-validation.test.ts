@@ -117,6 +117,13 @@ test("rejects another state, a minor, and a missing signature", () => {
   assert.equal(result.errors.signature, "Signature is required");
 });
 
+test("rejects Michigan on the full intake path and does not rewrite it to California", () => {
+  const result = validateIntake(payload({ state: "Michigan" }), NOW);
+  assert.equal(result.ok, false);
+  if (result.ok) return;
+  assert.equal(result.errors.state, "We currently serve California only.");
+});
+
 test("drops a submission id that is not a uuid and then rejects file paths", () => {
   const result = validateIntake(payload({ submissionId: "../etc" }), NOW);
   assert.equal(result.ok, false);

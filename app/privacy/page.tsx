@@ -37,6 +37,12 @@ export default function PrivacyPage() {
             that system is connected, so the court form can be filled in.
           </li>
           <li>
+            <strong>Texas and Michigan waitlist:</strong> if you join the waitlist, we
+            collect your name, email, optional phone number, county, and an optional
+            short note about what is on your record. Waitlist signups are stored
+            privately and are not used to start a California intake or a payment.
+          </li>
+          <li>
             <strong>Documents you upload:</strong> optional court papers, a government-issued
             ID, and, if you ask for the veteran refund, an optional DD214. These files are
             stored privately and are not published on the web.
