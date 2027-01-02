@@ -37,6 +37,12 @@ export default function PrivacyPage() {
             that system is connected, so the court form can be filled in.
           </li>
           <li>
+            <strong>Texas and Michigan waitlist:</strong> if you join the waitlist, we
+            collect your name, email, optional phone number, county, and an optional
+            short note about what is on your record. Waitlist signups are stored
+            privately and are not used to start a California intake or a payment.
+          </li>
+          <li>
             <strong>Documents you upload:</strong> optional court papers, a government-issued
             ID, and, if you ask for the veteran refund, an optional DD214. These files are
             stored privately and are not published on the web.
@@ -55,6 +61,7 @@ export default function PrivacyPage() {
         <ul>
           <li>To generate your document packet and filing instructions.</li>
           <li>To process payment and send you transactional emails about your intake.</li>
+          <li>To email Texas or Michigan waitlist signups if document preparation opens in that state.</li>
           <li>To maintain records of your order and respond to your requests.</li>
           <li>To prevent fraud and keep the service secure.</li>
         </ul>
@@ -77,7 +84,9 @@ export default function PrivacyPage() {
         <h2 className="text-xl font-bold mt-6">Retention</h2>
         <p>
           We keep intake records for as long as needed to complete your order and meet legal
-          and accounting obligations, then delete or anonymize them.
+          and accounting obligations, then delete or anonymize them. We keep waitlist signups
+          until document preparation opens in that state or you ask us to delete them, then
+          delete them.
         </p>
 
         <h2 className="text-xl font-bold mt-6">Your rights</h2>
